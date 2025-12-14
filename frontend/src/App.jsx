@@ -17,6 +17,8 @@ import SupplierReturn from "./SupplierReturn";
 import StockAdjustment from "./StockAdjustment";
 import MaterialCost from "./MaterialCost";
 import StockReports from "./StockReports";
+import SalesReports from "./SalesReports";
+import GuideCommissionReports from "./GuideCommissionReports";
 
 export default function App() {
   const [activeSection, setActiveSection] = useState("Dashboard");
@@ -42,6 +44,8 @@ export default function App() {
         {activeSection === "Stock Adjustment" && <StockAdjustment />}
         {activeSection === "Material Cost Calculation" && <MaterialCost />}
         {activeSection === "Stock Reports" && <StockReports />}
+        {activeSection === "Sales Reports" && <SalesReports />}
+        {activeSection === "Guide Commission Report" && <GuideCommissionReports />}
       </div>
     </div>
   );

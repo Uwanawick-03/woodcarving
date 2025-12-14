@@ -15,6 +15,8 @@ export default function Item() {
       type: 'Decor',
       woodType: 'Teak',
       finishedType: 'Polished',
+      sizeValue: '12',
+      sizeUnit: 'inches',
       carved: true,
       cost: 1200,
       price: 2500,
@@ -29,6 +31,8 @@ export default function Item() {
       type: 'Kitchenware',
       woodType: 'Mahogany',
       finishedType: 'Oiled',
+      sizeValue: '',
+      sizeUnit: 'Medium',
       carved: false,
       cost: 800,
       price: 1500,
@@ -51,6 +55,8 @@ export default function Item() {
     price: '',
     stock: 0,
     minStock: 1,
+    sizeValue: '',
+    sizeUnit: '',
     supplier: ''
   });
 
@@ -60,7 +66,7 @@ export default function Item() {
   const finishedTypes = ['Polished','Oiled','Unfinished','Varnished'];
 
   const resetForm = () => {
-    setForm({ barcode: '', name: '', type: '', woodType: '', finishedType: '', carved: false, cost: '', price: '', stock: 0, reorderLevel: 1, supplier: '' });
+    setForm({ barcode: '', name: '', type: '', woodType: '', finishedType: '', carved: false, cost: '', price: '', stock: 0, reorderLevel: 1, supplier: '', sizeValue: '', sizeUnit: '' });
     setEditingId(null);
   };
 
@@ -101,7 +107,9 @@ export default function Item() {
       price: it.price ?? '',
       stock: it.stock ?? 0,
       reorderLevel: it.reorderLevel ?? 1,
-      supplier: it.supplier || ''
+      supplier: it.supplier || '',
+      sizeValue: it.sizeValue ?? '',
+      sizeUnit: it.sizeUnit ?? ''
     });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -126,7 +134,7 @@ export default function Item() {
   };
 
   const exportCSV = () => {
-    const headers = ['barcode','name','type','woodType','finishedType','carved','cost','price','stock','minStock','supplier'];
+    const headers = ['barcode','name','type','woodType','finishedType','sizeValue','sizeUnit','carved','cost','price','stock','minStock','supplier'];
     const rows = items.map(it => headers.map(h => JSON.stringify(it[h] ?? '')).join(','));
     const csv = [headers.join(','), ...rows].join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
@@ -183,6 +191,21 @@ export default function Item() {
                 <option value="">Select finish</option>
                 {finishedTypes.map(f => <option key={f} value={f}>{f}</option>)}
               </select>
+            </div>
+
+            <div>
+              <label className="block text-sm text-gray-700 mb-1">Size</label>
+              <div className="flex gap-2">
+                <input value={form.sizeValue} onChange={e => setForm({ ...form, sizeValue: e.target.value })} placeholder="e.g. 12" className="w-1/2 px-3 py-2 border rounded" />
+                <select value={form.sizeUnit} onChange={e => setForm({ ...form, sizeUnit: e.target.value })} className="w-1/2 px-3 py-2 border rounded">
+                  <option value="">Select unit/category</option>
+                  <option value="inches">inches</option>
+                  <option value="centimeters">centimeters</option>
+                  <option value="Small">Small</option>
+                  <option value="Medium">Medium</option>
+                  <option value="Large">Large</option>
+                </select>
+              </div>
             </div>
 
             <div className="flex items-center gap-3">
@@ -244,6 +267,7 @@ export default function Item() {
                   <th className="p-3">Type</th>
                   <th className="p-3">Wood</th>
                   <th className="p-3">Finished</th>
+                      <th className="p-3">Size</th>
                   <th className="p-3">Carved</th>
                   <th className="p-3">Price</th>
                   <th className="p-3">Stock</th>
@@ -257,8 +281,9 @@ export default function Item() {
                     <td className="p-3 align-top">{it.name}</td>
                     <td className="p-3 align-top">{it.type}</td>
                     <td className="p-3 align-top">{it.woodType}</td>
-                    <td className="p-3 align-top">{it.finishedType}</td>
-                    <td className="p-3 align-top">{it.carved ? 'Yes' : 'No'}</td>
+                        <td className="p-3 align-top">{it.finishedType}</td>
+                        <td className="p-3 align-top">{it.sizeUnit ? (['Small','Medium','Large'].includes(it.sizeUnit) ? it.sizeUnit : ((it.sizeValue || '') + ' ' + it.sizeUnit)) : '-'}</td>
+                        <td className="p-3 align-top">{it.carved ? 'Yes' : 'No'}</td>
                     <td className="p-3 align-top">Rs. {Number(it.price).toLocaleString()}</td>
                     <td className="p-3 align-top">
                       <div className="flex items-center gap-2">
@@ -276,7 +301,7 @@ export default function Item() {
                   </tr>
                 ))}
                 {filtered.length === 0 && (
-                  <tr><td colSpan={9} className="p-6 text-center text-gray-500">No items found</td></tr>
+                  <tr><td colSpan={10} className="p-6 text-center text-gray-500">No items found</td></tr>
                 )}
               </tbody>
             </table>
