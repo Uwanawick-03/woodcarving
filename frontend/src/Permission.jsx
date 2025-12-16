@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Save, RotateCcw, CheckCircle2, Circle } from "lucide-react";
+import { api } from "./services/apiClient";
 
 export default function Permission() {
   const roles = ["Admin", "Manager", "Staff"];
@@ -111,6 +112,28 @@ export default function Permission() {
   const [selectedRole, setSelectedRole] = useState("Admin");
   const [isSaved, setIsSaved] = useState(false);
 
+  useEffect(() => {
+    loadRole(selectedRole);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedRole]);
+
+  const loadRole = async (role) => {
+    try {
+      const saved = await api.get(`/permissions/${role}`);
+      if (saved?.permissionsJson) {
+        setPermissions(prev => ({
+          ...prev,
+          [role]: JSON.parse(saved.permissionsJson)
+        }));
+      }
+    } catch (err) {
+      // When no saved permissions exist, keep defaults without blocking UI.
+      if (err?.message && !err.message.includes("404")) {
+        console.error("Failed to load permissions", err);
+      }
+    }
+  };
+
   // Toggle permission
   const togglePermission = (category, permissionIndex) => {
     setPermissions(prev => ({
@@ -176,10 +199,18 @@ export default function Permission() {
   };
 
   // Save permissions
-  const handleSave = () => {
-    console.log("Permissions saved:", permissions);
-    setIsSaved(true);
-    setTimeout(() => setIsSaved(false), 3000);
+  const handleSave = async () => {
+    try {
+      await api.post("/permissions", {
+        role: selectedRole,
+        permissionsJson: JSON.stringify(permissions[selectedRole])
+      });
+      setIsSaved(true);
+      setTimeout(() => setIsSaved(false), 3000);
+    } catch (err) {
+      console.error("Failed to save permissions", err);
+      alert(err.message || "Unable to save permissions");
+    }
   };
 
   // Count granted permissions

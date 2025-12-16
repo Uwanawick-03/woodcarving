@@ -1,96 +1,44 @@
 import { useState, useEffect } from "react";
 import { Search, Edit2, Trash2, Plus, Download, Eye, CheckCircle } from "lucide-react";
-import { jsPDF } from 'jspdf';
-
-// Module-level counter for PO ID generation
-let __nextPOCounter = 5000;
+import { jsPDF } from "jspdf";
+import { api } from "./services/apiClient";
+import { messageBox } from "./MessageBoxProvider";
 
 export default function PurchaseOrder() {
-  // Sample items from inventory (normally would come from Item management)
-  const availableItems = [
-    { id: 'i_1', name: 'Hand-carved Mask', price: 2500 },
-    { id: 'i_2', name: 'Wooden Bowl', price: 1500 },
-  ];
-
-  // Suppliers loaded from Supplier management (localStorage)
+  const [availableItems, setAvailableItems] = useState([]);
   const [availableSuppliers, setAvailableSuppliers] = useState([]);
 
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem('suppliers');
-      if (raw) setAvailableSuppliers(JSON.parse(raw));
-    } catch (err) {
-      console.error('Failed to load suppliers from localStorage', err);
-    }
-  }, []);
-
-  useEffect(() => {
-    const handler = (ev) => {
+    const loadLookups = async () => {
       try {
-        setAvailableSuppliers(ev?.detail ?? JSON.parse(localStorage.getItem('suppliers') || '[]'));
+        const [items, suppliers] = await Promise.all([
+          api.get("/items"),
+          api.get("/suppliers"),
+        ]);
+        setAvailableItems(items || []);
+        setAvailableSuppliers(suppliers || []);
       } catch (err) {
-        console.error('Failed to parse suppliers update', err);
+        console.error("Failed to load items/suppliers for purchase orders", err);
       }
     };
-    const storageHandler = (ev) => { if (ev.key === 'suppliers') handler(ev); };
-    window.addEventListener('suppliers_updated', handler);
-    window.addEventListener('storage', storageHandler);
-    return () => { window.removeEventListener('suppliers_updated', handler); window.removeEventListener('storage', storageHandler); };
+    loadLookups();
   }, []);
 
-  const statuses = ['Draft', 'Placed', 'Confirmed', 'Received', 'Cancelled'];
+  const statuses = ["Draft", "Placed", "Confirmed", "Received", "Cancelled"];
 
-  const sampleOrders = [
-    {
-      id: 'po_5000',
-      poNumber: 'PO-2025-001',
-      supplierId: 's_1',
-      supplierName: 'Local Supplier',
-      items: [{ itemId: 'i_1', itemName: 'Hand-carved Mask', qty: 5, unitCost: 1200, total: 6000 }],
-      orderDate: '2025-11-15',
-      expectedDeliveryDate: '2025-11-25',
-      status: 'Placed',
-      totalAmount: 6000,
-      notes: 'Rush order',
-    },
-    {
-      id: 'po_5001',
-      poNumber: 'PO-2025-002',
-      supplierId: 's_2',
-      supplierName: 'Woodcrafts',
-      items: [{ itemId: 'i_2', itemName: 'Wooden Bowl', qty: 10, unitCost: 800, total: 8000 }],
-      orderDate: '2025-11-10',
-      expectedDeliveryDate: '2025-11-20',
-      status: 'Received',
-      totalAmount: 8000,
-      notes: '',
-    }
-  ];
+  const [orders, setOrders] = useState([]);
 
-  const [orders, setOrders] = useState(() => {
-    try {
-      const raw = localStorage.getItem('purchase_orders');
-      if (raw) return JSON.parse(raw);
-    } catch (err) {
-      console.error('Failed to parse purchase_orders from localStorage', err);
-    }
-    return sampleOrders;
-  });
-
-  // persist orders to localStorage so other pages can read them (e.g., GRN)
   useEffect(() => {
-    try {
-      localStorage.setItem('purchase_orders', JSON.stringify(orders));
-      // notify other parts of the app in same window
+    const loadOrders = async () => {
       try {
-        window.dispatchEvent(new CustomEvent('purchase_orders_updated', { detail: orders }));
+        const data = await api.get("/purchase-orders");
+        setOrders(data || []);
       } catch (err) {
-        console.error('Failed to dispatch purchase_orders_updated', err);
+        console.error("Failed to load purchase orders", err);
       }
-    } catch (err) {
-      console.error('Failed to persist purchase_orders to localStorage', err);
-    }
-  }, [orders]);
+    };
+    loadOrders();
+  }, []);
 
   const [searchTerm, setSearchTerm] = useState("");
   const [editingId, setEditingId] = useState(null);
@@ -126,7 +74,7 @@ export default function PurchaseOrder() {
     if (!currentItemForm.itemId || !currentItemForm.qty || !currentItemForm.unitCost) {
       return alert('Please provide item, quantity and unit cost.');
     }
-    const item = availableItems.find(i => i.id === currentItemForm.itemId);
+    const item = availableItems.find(i => String(i.id) === String(currentItemForm.itemId));
     if (!item) return;
     const newItem = {
       itemId: currentItemForm.itemId,
@@ -149,36 +97,19 @@ export default function PurchaseOrder() {
     }));
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!form.supplierId || form.items.length === 0) {
       return alert('Please select supplier and add at least one item.');
     }
 
     const totalAmount = form.items.reduce((s, it) => s + it.total, 0);
-    const supplier = availableSuppliers.find(s => s.id === form.supplierId);
+    const supplier = availableSuppliers.find((s) => String(s.id) === String(form.supplierId));
 
-    if (editingId) {
-      setOrders(prev => prev.map(o => o.id === editingId ? {
-        ...o,
-        supplierId: form.supplierId,
-        supplierName: supplier?.name || '',
-        items: form.items,
-        orderDate: form.orderDate,
-        expectedDeliveryDate: form.expectedDeliveryDate,
-        status: form.status,
-        totalAmount,
-        notes: form.notes,
-      } : o));
-      resetForm();
-      return;
-    }
-
-    const newPO = {
-      id: `po_${__nextPOCounter++}`,
-      poNumber: `PO-2025-${String(orders.length + 1).padStart(3, '0')}`,
-      supplierId: form.supplierId,
-      supplierName: supplier?.name || '',
+    const payload = {
+      poNumber: editingId ? orders.find((o) => o.id === editingId)?.poNumber : null,
+      supplierId: form.supplierId ? Number(form.supplierId) : null,
+      supplierName: supplier?.name || "",
       items: form.items,
       orderDate: form.orderDate,
       expectedDeliveryDate: form.expectedDeliveryDate,
@@ -186,8 +117,22 @@ export default function PurchaseOrder() {
       totalAmount,
       notes: form.notes,
     };
-    setOrders(prev => [...prev, newPO]);
-    resetForm();
+
+    try {
+      if (editingId) {
+        const updated = await api.put(`/purchase-orders/${editingId}`, { ...payload, id: editingId });
+        setOrders((prev) => prev.map((o) => (o.id === editingId ? updated : o)));
+      } else {
+        // generate a simple PO number on frontend if not provided
+        payload.poNumber = `PO-2025-${String(orders.length + 1).padStart(3, "0")}`;
+        const created = await api.post("/purchase-orders", payload);
+        setOrders((prev) => [...prev, created]);
+      }
+      resetForm();
+    } catch (err) {
+      console.error("Failed to save purchase order", err);
+      alert(err.message || "Unable to save purchase order");
+    }
   };
 
   const handleEdit = (order) => {
@@ -203,24 +148,30 @@ export default function PurchaseOrder() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleDelete = (id) => {
-    if (!confirm('Delete PO? This cannot be undone.')) return;
-    setOrders(prev => prev.filter(o => o.id !== id));
+  const handleDelete = async (id) => {
+    const confirmed = await messageBox.confirm({ title: "Delete Purchase Order", message: "Delete this PO? This cannot be undone." });
+    if (!confirmed) return;
+    try {
+      await api.delete(`/purchase-orders/${id}`);
+      setOrders((prev) => prev.filter((o) => o.id !== id));
+    } catch (err) {
+      console.error("Failed to delete purchase order", err);
+      alert("Unable to delete purchase order");
+    }
   };
 
-  const handleStatusChange = (id, newStatus) => {
+  const handleStatusChange = async (id, newStatus) => {
     if (!id) return;
-    console.log(`[PO] Changing PO status: id=${id}, newStatus=${newStatus}`);
-    setOrders(prev => {
-      const updated = prev.map(o => {
-        if (o.id === id) {
-          console.log(`[PO] Updated order ${id} from ${o.status} to ${newStatus}`);
-          return { ...o, status: newStatus };
-        }
-        return o;
-      });
-      return updated;
-    });
+    const existing = orders.find((o) => o.id === id);
+    if (!existing) return;
+    const updatedOrder = { ...existing, status: newStatus };
+    try {
+      const saved = await api.put(`/purchase-orders/${id}`, updatedOrder);
+      setOrders((prev) => prev.map((o) => (o.id === id ? saved : o)));
+    } catch (err) {
+      console.error("Failed to update PO status", err);
+      alert("Unable to update purchase order status");
+    }
   };
 
   const filtered = orders.filter(o =>
@@ -244,56 +195,248 @@ export default function PurchaseOrder() {
     };
     return colors[status] || 'bg-gray-100 text-gray-800';
   };
-  const generatePDFContent = (order) => {
-    // Build a simple structure to render into the PDF
-    const lines = [];
-    lines.push('PURCHASE ORDER');
-    lines.push('');
-    lines.push(`PO Number: ${order.poNumber}`);
-    lines.push(`Date: ${new Date().toLocaleDateString('en-LK')}`);
-    lines.push('');
-    lines.push(`Supplier: ${order.supplierName}`);
-    lines.push('');
-    lines.push('Order Details:');
-    lines.push(`  Order Date: ${order.orderDate}`);
-    lines.push(`  Expected Delivery: ${order.expectedDeliveryDate}`);
-    lines.push(`  Status: ${order.status}`);
-    lines.push('');
-    lines.push('Items:');
-    order.items.forEach(it => {
-      lines.push(`  - ${it.itemName} | Qty: ${it.qty} | Unit: ${formatCurrency(it.unitCost)} | Total: ${formatCurrency(it.total)}`);
-    });
-    lines.push('');
-    lines.push(`Notes: ${order.notes || 'None'}`);
-    lines.push('');
-    lines.push(`Total Amount: ${formatCurrency(order.totalAmount)}`);
-    lines.push('');
-    lines.push(`Generated: ${new Date().toLocaleString('en-LK')}`);
-    return lines;
-  };
 
   const exportPDF = (order) => {
     try {
       const doc = new jsPDF({ unit: 'pt', format: 'a4' });
-      const lines = generatePDFContent(order);
+
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const pageHeight = doc.internal.pageSize.getHeight();
       const margin = 40;
-      let cursorY = 40;
-      doc.setFontSize(14);
-      lines.forEach((ln, idx) => {
-        if (idx === 0) {
-          doc.setFontSize(16);
-          doc.text(ln, margin, cursorY);
-          cursorY += 18;
-          doc.setFontSize(11);
-        } else {
-          // wrap long lines if necessary
-          const split = doc.splitTextToSize(ln, 520);
-          doc.text(split, margin, cursorY);
-          cursorY += split.length * 12 + 4;
+      const contentWidth = pageWidth - margin * 2;
+
+      const today = new Date();
+      const dateStamp = today.toISOString().slice(0, 10);
+      const currency = (n) => `Rs. ${(Number(n) || 0).toFixed(2)}`;
+
+      const items = order?.items || [];
+      const totalAmount = Number(order?.totalAmount) || items.reduce((s, it) => s + (Number(it.total) || (Number(it.qty) || 0) * (Number(it.unitCost) || 0)), 0);
+
+      const rowH = 22;
+      const headerH = 26;
+      const footerH = 36;
+      const headerTop = 34;
+
+      const tableCols = [
+        { key: 'item', label: 'Item', w: 250, align: 'left' },
+        { key: 'qty', label: 'Qty', w: 60, align: 'right' },
+        { key: 'unit', label: 'Unit Cost (Rs.)', w: 110, align: 'right' },
+        { key: 'total', label: 'Line Total (Rs.)', w: 120, align: 'right' },
+      ];
+
+      const totalDefinedWidth = tableCols.reduce((s, c) => s + c.w, 0);
+      if (totalDefinedWidth !== contentWidth) {
+        const delta = contentWidth - totalDefinedWidth;
+        tableCols[0].w = Math.max(180, tableCols[0].w + delta);
+      }
+
+      const drawHeader = (pageNum) => {
+        doc.setFillColor(17, 24, 39);
+        doc.rect(0, 0, pageWidth, 64, 'F');
+
+        doc.setTextColor(255, 255, 255);
+        doc.setFontSize(16);
+        doc.setFont('helvetica', 'bold');
+        doc.text('WoodCarving Co.', margin, 28);
+
+        doc.setFontSize(11);
+        doc.setFont('helvetica', 'normal');
+        doc.text('Purchase Order', margin, 46);
+
+        doc.setTextColor(229, 231, 235);
+        doc.setFontSize(9);
+        doc.text(`Generated: ${today.toLocaleString()}`, pageWidth - margin, 28, { align: 'right' });
+        doc.text(`Page ${pageNum}`, pageWidth - margin, 46, { align: 'right' });
+
+        doc.setTextColor(17, 24, 39);
+      };
+
+      const drawFooter = () => {
+        const y = pageHeight - 24;
+        doc.setFontSize(8);
+        doc.setTextColor(107, 114, 128);
+        doc.text('Generated by WoodCarving Co. System', margin, y);
+        doc.text('Confidential', pageWidth - margin, y, { align: 'right' });
+        doc.setTextColor(17, 24, 39);
+      };
+
+      const drawMeta = (y) => {
+        doc.setDrawColor(229, 231, 235);
+        doc.setFillColor(248, 250, 252);
+        doc.rect(margin, y, contentWidth, 86, 'F');
+        doc.rect(margin, y, contentWidth, 86, 'S');
+
+        doc.setTextColor(17, 24, 39);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.text(`PO Number:`, margin + 12, y + 22);
+        doc.text(`Supplier:`, margin + 12, y + 44);
+        doc.text(`Status:`, margin + 12, y + 66);
+
+        doc.setFont('helvetica', 'normal');
+        doc.text(`${order?.poNumber || '-'}`, margin + 90, y + 22);
+        doc.text(`${order?.supplierName || '-'}`, margin + 90, y + 44);
+        doc.text(`${order?.status || '-'}`, margin + 90, y + 66);
+
+        doc.setFont('helvetica', 'bold');
+        doc.text(`Order Date:`, margin + contentWidth / 2 + 10, y + 22);
+        doc.text(`Expected Delivery:`, margin + contentWidth / 2 + 10, y + 44);
+        doc.text(`Report Date:`, margin + contentWidth / 2 + 10, y + 66);
+
+        doc.setFont('helvetica', 'normal');
+        doc.text(`${order?.orderDate || '-'}`, margin + contentWidth / 2 + 120, y + 22);
+        doc.text(`${order?.expectedDeliveryDate || '-'}`, margin + contentWidth / 2 + 120, y + 44);
+        doc.text(`${dateStamp}`, margin + contentWidth / 2 + 120, y + 66);
+
+        return y + 98;
+      };
+
+      const drawTableHeader = (y) => {
+        doc.setFillColor(243, 244, 246);
+        doc.rect(margin, y, contentWidth, headerH, 'F');
+        doc.setDrawColor(229, 231, 235);
+        doc.rect(margin, y, contentWidth, headerH);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9);
+        doc.setTextColor(17, 24, 39);
+
+        let x = margin;
+        tableCols.forEach((c) => {
+          const tx = c.align === 'right' ? x + c.w - 8 : x + 8;
+          doc.text(c.label, tx, y + 17, { align: c.align });
+          x += c.w;
+        });
+        doc.setFont('helvetica', 'normal');
+        return y + headerH;
+      };
+
+      const drawRow = (it, y, shaded) => {
+        if (shaded) {
+          doc.setFillColor(249, 250, 251);
+          doc.rect(margin, y, contentWidth, rowH, 'F');
         }
-        if (cursorY > 750) { doc.addPage(); cursorY = 40; }
-      });
-      doc.save(`${order.poNumber}.pdf`);
+        doc.setDrawColor(229, 231, 235);
+        doc.line(margin, y + rowH, margin + contentWidth, y + rowH);
+
+        const qty = Number(it?.qty) || 0;
+        const unit = Number(it?.unitCost) || 0;
+        const lineTotal = Number(it?.total) || qty * unit;
+
+        const values = {
+          item: it?.itemName || it?.name || '-',
+          qty: String(qty),
+          unit: currency(unit),
+          total: currency(lineTotal),
+        };
+
+        doc.setFontSize(9);
+        doc.setTextColor(17, 24, 39);
+
+        let x = margin;
+        tableCols.forEach((c) => {
+          const padL = 8;
+          const padR = 8;
+          const maxW = c.w - padL - padR;
+          const text = values[c.key];
+
+          if (c.key === 'item') {
+            const clipped = doc.splitTextToSize(String(text), maxW)[0] || '';
+            doc.text(clipped, x + padL, y + 15);
+          } else if (c.align === 'right') {
+            doc.text(String(text), x + c.w - padR, y + 15, { align: 'right' });
+          } else {
+            const clipped = doc.splitTextToSize(String(text), maxW)[0] || '';
+            doc.text(clipped, x + padL, y + 15);
+          }
+          x += c.w;
+        });
+      };
+
+      const drawNotesAndTotal = (y) => {
+        const maxY = pageHeight - margin - footerH;
+        let cursorY = y;
+
+        const notesText = String(order?.notes || '').trim();
+        if (notesText) {
+          const needed = 48;
+          if (cursorY + needed > maxY) {
+            drawFooter();
+            doc.addPage();
+            cursorY = headerTop + 48;
+          }
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(10);
+          doc.setTextColor(17, 24, 39);
+          doc.text('Notes', margin, cursorY + 12);
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(9);
+          doc.setTextColor(55, 65, 81);
+          const split = doc.splitTextToSize(notesText, contentWidth);
+          doc.text(split, margin, cursorY + 28);
+          cursorY += 28 + split.length * 12;
+          doc.setTextColor(17, 24, 39);
+        }
+
+        if (cursorY + 42 > maxY) {
+          drawFooter();
+          doc.addPage();
+          cursorY = headerTop + 48;
+        }
+
+        doc.setFillColor(243, 244, 246);
+        doc.rect(margin, cursorY + 8, contentWidth, 26, 'F');
+        doc.setDrawColor(229, 231, 235);
+        doc.rect(margin, cursorY + 8, contentWidth, 26, 'S');
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.setTextColor(17, 24, 39);
+        doc.text('Total Amount', margin + 8, cursorY + 26);
+        doc.text(currency(totalAmount), margin + contentWidth - 8, cursorY + 26, { align: 'right' });
+
+        return cursorY + 44;
+      };
+
+      let pageNum = 1;
+      drawHeader(pageNum);
+      let y = headerTop + 48;
+      y = drawMeta(y);
+
+      y = drawTableHeader(y);
+      const startY = y;
+      const maxY = pageHeight - margin - footerH;
+
+      if (items.length === 0) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(10);
+        doc.setTextColor(107, 114, 128);
+        doc.text('No items in this purchase order.', margin, y + 18);
+        y += 30;
+        doc.setTextColor(17, 24, 39);
+      } else {
+        items.forEach((it, idx) => {
+          if (y + rowH > maxY) {
+            drawFooter();
+            doc.addPage();
+            pageNum += 1;
+            drawHeader(pageNum);
+            y = headerTop + 48;
+            y = drawMeta(y);
+            y = drawTableHeader(y);
+          }
+          drawRow(it, y, idx % 2 === 0);
+          y += rowH;
+        });
+      }
+
+      doc.setDrawColor(229, 231, 235);
+      doc.rect(margin, startY - headerH, contentWidth, (y - (startY - headerH)), 'S');
+
+      y = drawNotesAndTotal(y);
+      drawFooter();
+
+      doc.save(`${order?.poNumber || 'purchase_order'}_${dateStamp}.pdf`);
     } catch (err) {
       console.error('PDF export failed', err);
       alert('Failed to generate PDF.');

@@ -1,5 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Search, Edit2, Trash2, Plus, Download, Barcode as BarcodeIcon, ArrowUp, ArrowDown } from "lucide-react";
+import { api } from "./services/apiClient";
+import { messageBox } from "./MessageBoxProvider";
 
 // Module-level counters to avoid calling impure functions during render
 // They persist for the session and avoid Date.now()/Math.random() in component code.
@@ -7,40 +9,7 @@ let __nextItemCounter = 1000;
 let __nextBarcodeCounter = 10000000;
 
 export default function Item() {
-  const [items, setItems] = useState([
-    {
-      id: 'i_1',
-      barcode: 'BC100001',
-      name: 'Hand-carved Mask',
-      type: 'Decor',
-      woodType: 'Teak',
-      finishedType: 'Polished',
-      sizeValue: '12',
-      sizeUnit: 'inches',
-      carved: true,
-      cost: 1200,
-      price: 2500,
-      stock: 12,
-      minStock: 3,
-      supplier: 'Local Supplier'
-    },
-    {
-      id: 'i_2',
-      barcode: 'BC100002',
-      name: 'Wooden Bowl',
-      type: 'Kitchenware',
-      woodType: 'Mahogany',
-      finishedType: 'Oiled',
-      sizeValue: '',
-      sizeUnit: 'Medium',
-      carved: false,
-      cost: 800,
-      price: 1500,
-      stock: 30,
-      minStock: 5,
-      supplier: 'Woodcrafts'
-    }
-  ]);
+  const [items, setItems] = useState([]);
 
   const [searchTerm, setSearchTerm] = useState("");
   const [editingId, setEditingId] = useState(null);
@@ -65,28 +34,52 @@ export default function Item() {
   const woodTypes = ['Teak','Mahogany','Rosewood','Cedar','Mango'];
   const finishedTypes = ['Polished','Oiled','Unfinished','Varnished'];
 
+  useEffect(() => {
+    loadItems();
+  }, []);
+
+  const loadItems = async () => {
+    try {
+      const data = await api.get("/items");
+      setItems(data);
+    } catch (err) {
+      console.error("Failed to load items", err);
+      alert("Unable to load items from server");
+    }
+  };
+
   const resetForm = () => {
-    setForm({ barcode: '', name: '', type: '', woodType: '', finishedType: '', carved: false, cost: '', price: '', stock: 0, reorderLevel: 1, supplier: '', sizeValue: '', sizeUnit: '' });
+    setForm({ barcode: '', name: '', type: '', woodType: '', finishedType: '', carved: false, cost: '', price: '', stock: 0, minStock: 1, supplier: '', sizeValue: '', sizeUnit: '' });
     setEditingId(null);
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     // validation
     if (!form.name || !form.type || !form.woodType) return alert('Please provide item name, type and wood type.');
 
-    if (editingId) {
-      setItems(prev => prev.map(it => it.id === editingId ? { ...it, ...form, cost: Number(form.cost) || 0, price: Number(form.price) || 0, stock: Number(form.stock) || 0 } : it));
-      resetForm();
-      return;
-    }
+    const payload = {
+      ...form,
+      barcode: form.barcode || generateBarcode(),
+      cost: Number(form.cost) || 0,
+      price: Number(form.price) || 0,
+      stock: Number(form.stock) || 0,
+      minStock: Number(form.minStock) || 0
+    };
 
-    // generate barcode if empty (use module counters, not Date.now())
-    const barcode = form.barcode || generateBarcode();
-    const id = `i_${__nextItemCounter++}`;
-    const newItem = { ...form, id, barcode, cost: Number(form.cost) || 0, price: Number(form.price) || 0, stock: Number(form.stock) || 0 };
-    setItems(prev => [...prev, newItem]);
-    resetForm();
+    try {
+      if (editingId) {
+        const updated = await api.put(`/items/${editingId}`, payload);
+        setItems(prev => prev.map(it => it.id === editingId ? updated : it));
+      } else {
+        const created = await api.post("/items", payload);
+        setItems(prev => [...prev, created]);
+      }
+      resetForm();
+    } catch (err) {
+      console.error("Failed to save item", err);
+      alert(err.message || "Unable to save item");
+    }
   };
 
   const generateBarcode = () => {
@@ -106,7 +99,7 @@ export default function Item() {
       cost: it.cost ?? '',
       price: it.price ?? '',
       stock: it.stock ?? 0,
-      reorderLevel: it.reorderLevel ?? 1,
+      minStock: it.minStock ?? 1,
       supplier: it.supplier || '',
       sizeValue: it.sizeValue ?? '',
       sizeUnit: it.sizeUnit ?? ''
@@ -114,9 +107,16 @@ export default function Item() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleDelete = (id) => {
-    if (!confirm('Delete item? This cannot be undone.')) return;
-    setItems(prev => prev.filter(i => i.id !== id));
+  const handleDelete = async (id) => {
+    const confirmed = await messageBox.confirm({ title: 'Delete Item', message: 'Delete item? This cannot be undone.' });
+    if (!confirmed) return;
+    try {
+      await api.delete(`/items/${id}`);
+      setItems(prev => prev.filter(i => i.id !== id));
+    } catch (err) {
+      console.error("Failed to delete item", err);
+      alert("Unable to delete item");
+    }
   };
 
   const filtered = items.filter(i =>

@@ -1,48 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Edit2, Trash2, Search, X, DollarSign, TrendingUp } from "lucide-react";
+import { api } from "./services/apiClient";
+import { messageBox } from "./MessageBoxProvider";
 
 export default function SalesAssistant() {
-  const [assistants, setAssistants] = useState([
-    {
-      id: "1",
-      name: "Michael Brown",
-      email: "michael@example.com",
-      phone: "+1 555-0301",
-      commissionRate: 5,
-      bankAccountNumber: "1234567890",
-      bankName: "National Bank",
-      totalSales: 45000,
-      totalCommission: 2250,
-      salesCount: 15,
-      status: "Active"
-    },
-    {
-      id: "2",
-      name: "Sarah Davis",
-      email: "sarah@example.com",
-      phone: "+1 555-0302",
-      commissionRate: 7,
-      bankAccountNumber: "0987654321",
-      bankName: "Global Bank",
-      totalSales: 62000,
-      totalCommission: 4340,
-      salesCount: 22,
-      status: "Active"
-    },
-    {
-      id: "3",
-      name: "James Wilson",
-      email: "james@example.com",
-      phone: "+1 555-0303",
-      commissionRate: 5,
-      bankAccountNumber: "5555555555",
-      bankName: "Community Bank",
-      totalSales: 38000,
-      totalCommission: 1900,
-      salesCount: 12,
-      status: "Inactive"
-    }
-  ]);
+  const [assistants, setAssistants] = useState([]);
 
   const [searchTerm, setSearchTerm] = useState("");
   const [editingId, setEditingId] = useState(null);
@@ -50,16 +12,33 @@ export default function SalesAssistant() {
     name: "",
     email: "",
     phone: "",
-    commissionRate: 5,
     bankAccountNumber: "",
     bankName: "",
+    commissionRate: 0,
+    totalSales: 0,
+    totalCommission: 0,
+    salesCount: 0,
     status: "Active"
   });
 
   const statuses = ["Active", "Inactive", "On Leave"];
 
+  useEffect(() => {
+    loadAssistants();
+  }, []);
+
+  const loadAssistants = async () => {
+    try {
+      const data = await api.get("/assistants");
+      setAssistants(data);
+    } catch (err) {
+      console.error("Failed to load assistants", err);
+      alert("Could not load assistants from server");
+    }
+  };
+
   // Add or update assistant
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     
     if (!formData.name || !formData.email || !formData.phone) {
@@ -67,33 +46,30 @@ export default function SalesAssistant() {
       return;
     }
 
-    if (formData.commissionRate < 0 || formData.commissionRate > 100) {
-      alert("Commission rate must be between 0 and 100");
-      return;
-    }
-
-    if (editingId) {
-      setAssistants(assistants.map(assistant =>
-        assistant.id === editingId 
-          ? { 
-              ...assistant,
-              ...formData,
-              commissionRate: parseFloat(formData.commissionRate)
-            }
-          : assistant
-      ));
-    } else {
-      setAssistants([...assistants, {
+    try {
+      const payload = {
         ...formData,
-        id: `s_${assistants.length + 1}`,
-        commissionRate: parseFloat(formData.commissionRate),
-        totalSales: 0,
-        totalCommission: 0,
-        salesCount: 0
-      }]);
-    }
+        commissionRate: Number(formData.commissionRate) || 0,
+        totalSales: Number(formData.totalSales) || 0,
+        totalCommission: Number(formData.totalCommission) || 0,
+        salesCount: Number(formData.salesCount) || 0
+      };
 
-    resetForm();
+      if (editingId) {
+        const updated = await api.put(`/assistants/${editingId}`, payload);
+        setAssistants(assistants.map(assistant =>
+          assistant.id === editingId ? updated : assistant
+        ));
+      } else {
+        const created = await api.post("/assistants", payload);
+        setAssistants([...assistants, created]);
+      }
+
+      resetForm();
+    } catch (err) {
+      console.error("Failed to save assistant", err);
+      alert(err.message || "Unable to save assistant");
+    }
   };
 
   // Edit assistant
@@ -103,17 +79,23 @@ export default function SalesAssistant() {
       name: assistant.name,
       email: assistant.email,
       phone: assistant.phone,
-      commissionRate: assistant.commissionRate,
       bankAccountNumber: assistant.bankAccountNumber,
       bankName: assistant.bankName,
+      commissionRate: Number(assistant.commissionRate) || 0,
       status: assistant.status
     });
   };
 
   // Delete assistant
-  const handleDelete = (id) => {
-    if (window.confirm("Are you sure you want to delete this sales assistant?")) {
+  const handleDelete = async (id) => {
+    const confirmed = await messageBox.confirm({ title: "Delete Sales Assistant", message: "Are you sure you want to delete this sales assistant?" });
+    if (!confirmed) return;
+    try {
+      await api.delete(`/assistants/${id}`);
       setAssistants(assistants.filter(assistant => assistant.id !== id));
+    } catch (err) {
+      console.error("Failed to delete assistant", err);
+      alert("Unable to delete assistant");
     }
   };
 
@@ -123,9 +105,12 @@ export default function SalesAssistant() {
       name: "",
       email: "",
       phone: "",
-      commissionRate: 5,
       bankAccountNumber: "",
       bankName: "",
+      commissionRate: 0,
+      totalSales: 0,
+      totalCommission: 0,
+      salesCount: 0,
       status: "Active"
     });
     setEditingId(null);
@@ -139,7 +124,7 @@ export default function SalesAssistant() {
 
   // Calculate statistics
   const totalSalesSum = assistants.reduce((sum, a) => sum + a.totalSales, 0);
-  const totalCommissionSum = assistants.reduce((sum, a) => sum + a.totalCommission, 0);
+  const totalCommissionSum = assistants.reduce((sum, a) => sum + (Number(a.totalCommission) || 0), 0);
   const activeCount = assistants.filter(a => a.status === "Active").length;
 
   return (
@@ -265,21 +250,17 @@ export default function SalesAssistant() {
               {/* Commission Rate */}
               <div>
                 <label className="block text-sm font-semibold text-gray-700 mb-2">
-                  Commission Rate (%) *
+                  Commission Rate (%)
                 </label>
-                <div className="relative">
-                  <input
-                    type="number"
-                    min="0"
-                    max="100"
-                    step="0.1"
-                    value={formData.commissionRate}
-                    onChange={(e) => setFormData({ ...formData, commissionRate: e.target.value })}
-                    placeholder="Enter commission rate"
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                  <span className="absolute right-3 top-2 text-gray-500">%</span>
-                </div>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={formData.commissionRate}
+                  onChange={(e) => setFormData({ ...formData, commissionRate: e.target.value })}
+                  placeholder="Enter commission rate"
+                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
               </div>
 
               {/* Bank Name */}
@@ -394,10 +375,6 @@ export default function SalesAssistant() {
                       <p className="text-xs text-gray-500 uppercase tracking-wide">Phone</p>
                       <p className="text-gray-800 font-medium">{assistant.phone}</p>
                     </div>
-                    <div>
-                      <p className="text-xs text-gray-500 uppercase tracking-wide">Commission Rate</p>
-                      <p className="text-gray-800 font-medium text-lg text-blue-600">{assistant.commissionRate}%</p>
-                    </div>
                     <div className="col-span-2">
                       <p className="text-xs text-gray-500 uppercase tracking-wide">Bank Details</p>
                       <p className="text-gray-800 font-medium">{assistant.bankName} - {assistant.bankAccountNumber}</p>
@@ -416,7 +393,7 @@ export default function SalesAssistant() {
                     </div>
                     <div className="bg-orange-50 rounded-lg p-3 text-center">
                       <p className="text-xs text-gray-600">Commission</p>
-                      <p className="text-2xl font-bold text-orange-600">Rs. {(assistant.totalCommission / 1000).toFixed(1)}K</p>
+                      <p className="text-2xl font-bold text-orange-600">Rs. {((Number(assistant.totalCommission) || 0) / 1000).toFixed(1)}K</p>
                     </div>
                   </div>
 

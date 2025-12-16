@@ -1,57 +1,10 @@
 import { useState, useEffect } from "react";
 import { Edit2, Trash2, Search, X } from "lucide-react";
+import { api } from "./services/apiClient";
+import { messageBox } from "./MessageBoxProvider";
 
 export default function Supplier() {
-  const sample = [
-    {
-      id: "s_1",
-      name: "Wood Supply Co.",
-      contactPerson: "John Doe",
-      email: "john@woodsupply.com",
-      phone: "+1 555-0101",
-      address: "123 Oak Street, Forest City",
-      city: "Forest City",
-      country: "USA",
-      status: "Active"
-    },
-    {
-      id: "s_2",
-      name: "Premium Materials Ltd.",
-      contactPerson: "Sarah Smith",
-      email: "sarah@premiummat.com",
-      phone: "+1 555-0102",
-      address: "456 Pine Avenue, Tree Town",
-      city: "Tree Town",
-      country: "USA",
-      status: "Active"
-    }
-  ];
-
-  const [suppliers, setSuppliers] = useState(() => {
-    try {
-      const raw = localStorage.getItem('suppliers');
-      if (raw) return JSON.parse(raw);
-    } catch (err) {
-      console.error('Failed to load suppliers from localStorage', err);
-    }
-    return sample;
-  });
-
-  // persist suppliers to localStorage and notify other components
-  useEffect(() => {
-    try {
-      localStorage.setItem('suppliers', JSON.stringify(suppliers));
-      try {
-        window.dispatchEvent(new CustomEvent('suppliers_updated', { detail: suppliers }));
-      } catch (err) {
-        console.error('Failed to dispatch suppliers_updated', err);
-      }
-    } catch (err) {
-      console.error('Failed to persist suppliers to localStorage', err);
-    }
-  }, [suppliers]);
-
-
+  const [suppliers, setSuppliers] = useState([]);
 
   const [searchTerm, setSearchTerm] = useState("");
   const [editingId, setEditingId] = useState(null);
@@ -68,6 +21,20 @@ export default function Supplier() {
 
   const statuses = ["Active", "Inactive", "On Hold"];
 
+  useEffect(() => {
+    loadSuppliers();
+  }, []);
+
+  const loadSuppliers = async () => {
+    try {
+      const data = await api.get("/suppliers");
+      setSuppliers(data);
+    } catch (err) {
+      console.error("Failed to load suppliers", err);
+      alert("Could not load suppliers from server");
+    }
+  };
+
   // Add or update supplier
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -77,15 +44,27 @@ export default function Supplier() {
       return;
     }
 
-    if (editingId) {
-      setSuppliers(suppliers.map(supplier =>
-        supplier.id === editingId ? { ...formData, id: editingId } : supplier
-      ));
-    } else {
-      setSuppliers([...suppliers, { ...formData, id: `s_${suppliers.length + 1}` }]);
-    }
+    const payload = { ...formData };
 
-    resetForm();
+    const run = async () => {
+      try {
+        if (editingId) {
+          const updated = await api.put(`/suppliers/${editingId}`, payload);
+          setSuppliers(suppliers.map(supplier =>
+            supplier.id === editingId ? updated : supplier
+          ));
+        } else {
+          const created = await api.post("/suppliers", payload);
+          setSuppliers([...suppliers, created]);
+        }
+        resetForm();
+      } catch (err) {
+        console.error("Failed to save supplier", err);
+        alert(err.message || "Unable to save supplier");
+      }
+    };
+
+    run();
   };
 
   // Edit supplier
@@ -95,9 +74,15 @@ export default function Supplier() {
   };
 
   // Delete supplier
-  const handleDelete = (id) => {
-    if (window.confirm("Are you sure you want to delete this supplier?")) {
+  const handleDelete = async (id) => {
+    const confirmed = await messageBox.confirm({ title: "Delete Supplier", message: "Are you sure you want to delete this supplier?" });
+    if (!confirmed) return;
+    try {
+      await api.delete(`/suppliers/${id}`);
       setSuppliers(suppliers.filter(supplier => supplier.id !== id));
+    } catch (err) {
+      console.error("Failed to delete supplier", err);
+      alert("Unable to delete supplier");
     }
   };
 

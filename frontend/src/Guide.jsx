@@ -1,36 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Edit2, Trash2, Search, X, Star, DollarSign } from "lucide-react";
+import { api } from "./services/apiClient";
+import { messageBox } from "./MessageBoxProvider";
 
 export default function Guide() {
-  const [guides, setGuides] = useState([
-    {
-      id: "g_1",
-      name: "Nimal Perera",
-      email: "nimal@example.lk",
-      phone: "+94 77 123 4567",
-      commissionRate: 5,
-      languages: ["Sinhala", "English"],
-      assignedTours: 18,
-      status: "Active",
-    },
-    {
-      id: "g_2",
-      name: "Kumari Silva",
-      email: "kumari@example.lk",
-      phone: "+94 77 987 6543",
-      commissionRate: 6,
-      languages: ["Tamil", "English"],
-      assignedTours: 24,
-      status: "Active",
-    }
-  ]);
+  const [guides, setGuides] = useState([]);
 
-  // Ledger: per-order commission entries
-  const [ledger, setLedger] = useState([
-    // sample existing commissions (generated from past sales)
-    { id: 'cl_1', guideId: 'g_1', orderId: 'SO1001', date: '2025-10-01', saleAmount: 1500000, commissionAmount: 75000, rateUsed: 5, paid: false },
-    { id: 'cl_2', guideId: 'g_2', orderId: 'SO1002', date: '2025-10-10', saleAmount: 2200000, commissionAmount: 132000, rateUsed: 6, paid: false }
-  ]);
+  // Ledger: per-order commission entries (now backed by backend)
+  const [ledger, setLedger] = useState([]);
 
   const [payouts, setPayouts] = useState([]);
   const [searchTerm, setSearchTerm] = useState("");
@@ -51,6 +28,40 @@ export default function Guide() {
 
   const statuses = ["Active", "Inactive", "On Leave"];
 
+  useEffect(() => {
+    loadGuides();
+    loadLedger();
+  }, []);
+
+  const loadGuides = async () => {
+    try {
+      const data = await api.get("/guides");
+      setGuides(
+        data.map((g) => ({
+          ...g,
+          languages: g.languages ? g.languages.split(",").map((s) => s.trim()).filter(Boolean) : [],
+        }))
+      );
+    } catch (err) {
+      // Log only; do not show blocking popup on initial load
+      console.error("Failed to load guides", err);
+    }
+  };
+
+  const loadLedger = async () => {
+    try {
+      const data = await api.get('/guide-commissions');
+      setLedger(
+        (data || []).map((l) => ({
+          ...l,
+          guideId: l.guide?.id,
+        }))
+      );
+    } catch (err) {
+      console.error('Failed to load guide commission ledger', err);
+    }
+  };
+
   // Helpers for currency display (LKR)
   const formatLKR = (value) => {
     if (value === undefined || value === null) return "Rs. 0";
@@ -58,7 +69,7 @@ export default function Guide() {
   };
 
   // Add or update guide
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
 
     if (!formData.name || !formData.email || !formData.phone) {
@@ -68,25 +79,41 @@ export default function Guide() {
 
     const languagesArr = formData.languages
       .split(",")
-      .map(s => s.trim())
+      .map((s) => s.trim())
       .filter(Boolean);
 
-    if (editingId) {
-      setGuides(guides.map(g =>
-        g.id === editingId ? { ...g, ...formData, languages: languagesArr, commissionRate: parseFloat(formData.commissionRate) } : g
-      ));
-    } else {
-      setGuides([...guides, {
-        ...formData,
-        id: `g_${guides.length + 1}`,
-        languages: languagesArr,
-        commissionRate: parseFloat(formData.commissionRate),
-        rating: 0,
-        assignedTours: 0,
-      }]);
-    }
+    const payload = {
+      name: formData.name,
+      email: formData.email,
+      phone: formData.phone,
+      commissionRate: Number(formData.commissionRate) || 0,
+      languages: languagesArr.join(","),
+      bankName: formData.bankName,
+      bankAccountNumber: formData.bankAccountNumber,
+      status: formData.status,
+      assignedTours: 0,
+    };
 
-    resetForm();
+    try {
+      if (editingId) {
+        const updated = await api.put(`/guides/${editingId}`, payload);
+        setGuides((prev) =>
+          prev.map((g) =>
+            g.id === editingId ? { ...updated, languages: (updated.languages || "").split(",").map((s) => s.trim()).filter(Boolean) } : g
+          )
+        );
+      } else {
+        const created = await api.post("/guides", payload);
+        setGuides((prev) => [
+          ...prev,
+          { ...created, languages: (created.languages || "").split(",").map((s) => s.trim()).filter(Boolean) },
+        ]);
+      }
+      resetForm();
+    } catch (err) {
+      console.error("Failed to save guide", err);
+      alert(err.message || "Unable to save guide");
+    }
   };
 
   // Edit guide
@@ -96,8 +123,8 @@ export default function Guide() {
       name: guide.name,
       email: guide.email,
       phone: guide.phone,
-      commissionRate: guide.commissionRate,
-      languages: guide.languages.join(", "),
+      commissionRate: guide.commissionRate ?? 5,
+      languages: (guide.languages || []).join(", "),
       bankName: guide.bankName || "",
       bankAccountNumber: guide.bankAccountNumber || "",
       status: guide.status || "Active",
@@ -106,10 +133,19 @@ export default function Guide() {
   };
 
   // Delete guide (and related ledger entries)
-  const handleDelete = (id) => {
-    if (window.confirm("Are you sure you want to delete this guide? This will also remove related commission entries.")) {
-      setGuides(guides.filter(g => g.id !== id));
-      setLedger(ledger.filter(l => l.guideId !== id));
+  const handleDelete = async (id) => {
+    const confirmed = await messageBox.confirm({
+      title: "Delete Guide",
+      message: "Are you sure you want to delete this guide? This will also remove related commission entries.",
+    });
+    if (!confirmed) return;
+    try {
+      await api.delete(`/guides/${id}`);
+      setGuides((prev) => prev.filter((g) => g.id !== id));
+      setLedger((prev) => prev.filter((l) => l.guideId !== id));
+    } catch (err) {
+      console.error("Failed to delete guide", err);
+      alert("Unable to delete guide");
     }
   };
 
@@ -180,14 +216,31 @@ export default function Guide() {
   };
 
   // Simulate adding a commission from a sales order (for testing)
-  const simulateAddCommission = (guideId) => {
-    const saleAmount = parseFloat(prompt('Sale amount (LKR)', '100000')) || 0;
-    const guide = guides.find(g => g.id === guideId);
+  const simulateAddCommission = async (guideId) => {
+    const saleAmount = parseFloat(prompt("Sale amount (LKR)", "100000")) || 0;
+    const guide = guides.find((g) => g.id === guideId);
     if (!guide) return;
     const rate = guide.commissionRate || 0;
     const commissionAmount = Math.round((saleAmount * rate) / 100);
-    const entry = { id: `cl_${Date.now()}`, guideId, orderId: `SO_${Math.floor(Math.random()*9000)+1000}`, date: new Date().toISOString().split('T')[0], saleAmount, commissionAmount, rateUsed: rate, paid: false };
-    setLedger(prev => [...prev, entry]);
+    const entry = {
+      guideId,
+      orderId: `SO_${Math.floor(Math.random() * 9000) + 1000}`,
+      date: new Date().toISOString().split("T")[0],
+      saleAmount,
+      commissionAmount,
+      rateUsed: rate,
+      paid: false,
+    };
+    try {
+      const saved = await api.post(`/guides/${guideId}/ledger`, {
+        ...entry,
+        guide: undefined,
+      });
+      setLedger((prev) => [...prev, { ...saved, guideId }]);
+    } catch (err) {
+      console.error("Failed to add commission entry", err);
+      alert("Unable to add commission entry");
+    }
   };
 
   return (
@@ -289,10 +342,22 @@ export default function Guide() {
               <Search className="absolute left-3 top-3 text-gray-400" size={18} />
               <input value={searchTerm} onChange={e => setSearchTerm(e.target.value)} placeholder="Search guides by name, email or language..." className="w-full pl-10 pr-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500" />
             </div>
-            <div className="flex gap-2">
-              <button onClick={() => { if (guides[0]) simulateAddCommission(guides[0].id); }} className="px-3 py-2 bg-gray-100 rounded-lg">Simulate Commission (first guide)</button>
-              <button onClick={() => setLedgerModalGuideId('ALL')} className="px-3 py-2 bg-blue-600 text-white rounded-lg">View Ledger</button>
-            </div>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => {
+                    if (guides[0]) simulateAddCommission(guides[0].id);
+                  }}
+                  className="px-3 py-2 bg-gray-100 rounded-lg"
+                >
+                  Simulate Commission (first guide)
+                </button>
+                <button
+                  onClick={() => setLedgerModalGuideId("ALL")}
+                  className="px-3 py-2 bg-blue-600 text-white rounded-lg"
+                >
+                  View Ledger
+                </button>
+              </div>
           </div>
 
           <div className="space-y-4">
@@ -313,10 +378,6 @@ export default function Guide() {
                   <div>
                     <p className="text-xs text-gray-500 uppercase">Phone</p>
                     <p className="font-medium text-gray-800">{g.phone}</p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-gray-500 uppercase">Commission Rate</p>
-                    <p className="font-medium text-blue-600">{g.commissionRate}%</p>
                   </div>
                 </div>
 

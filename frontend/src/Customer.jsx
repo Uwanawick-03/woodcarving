@@ -1,29 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Edit2, Trash2, Search, X } from "lucide-react";
+import { api } from "./services/apiClient";
+import { messageBox } from "./MessageBoxProvider";
 
 export default function Customer() {
-  const [customers, setCustomers] = useState([
-    {
-      id: "1",
-      name: "Alice Johnson",
-      email: "alice@example.com",
-      phone: "+1 555-0201",
-      address: "789 Customer Lane, Buyer City",
-      city: "Buyer City",
-      country: "USA",
-      status: "Active"
-    },
-    {
-      id: "2",
-      name: "Bob Williams",
-      email: "bob@example.com",
-      phone: "+1 555-0202",
-      address: "321 Purchase Street, Trading Town",
-      city: "Trading Town",
-      country: "USA",
-      status: "Active"
-    }
-  ]);
+  const [customers, setCustomers] = useState([]);
 
   const [searchTerm, setSearchTerm] = useState("");
   const [editingId, setEditingId] = useState(null);
@@ -39,8 +20,22 @@ export default function Customer() {
 
   const statuses = ["Active", "Inactive", "Suspended"];
 
+  useEffect(() => {
+    loadCustomers();
+  }, []);
+
+  const loadCustomers = async () => {
+    try {
+      const data = await api.get("/customers");
+      setCustomers(data);
+    } catch (err) {
+      console.error("Failed to load customers", err);
+      alert("Could not load customers from server");
+    }
+  };
+
   // Add or update customer
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     
     if (!formData.name || !formData.email || !formData.phone) {
@@ -48,15 +43,21 @@ export default function Customer() {
       return;
     }
 
-    if (editingId) {
-      setCustomers(customers.map(customer =>
-        customer.id === editingId ? { ...formData, id: editingId } : customer
-      ));
-    } else {
-      setCustomers([...customers, { ...formData, id: `c_${customers.length + 1}` }]);
+    try {
+      if (editingId) {
+        const updated = await api.put(`/customers/${editingId}`, { ...formData, id: editingId });
+        setCustomers(customers.map(customer =>
+          customer.id === editingId ? updated : customer
+        ));
+      } else {
+        const created = await api.post("/customers", formData);
+        setCustomers([...customers, created]);
+      }
+      resetForm();
+    } catch (err) {
+      console.error("Failed to save customer", err);
+      alert(err.message || "Unable to save customer");
     }
-
-    resetForm();
   };
 
   // Edit customer
@@ -66,9 +67,15 @@ export default function Customer() {
   };
 
   // Delete customer
-  const handleDelete = (id) => {
-    if (window.confirm("Are you sure you want to delete this customer?")) {
+  const handleDelete = async (id) => {
+    const confirmed = await messageBox.confirm({ title: "Delete Customer", message: "Are you sure you want to delete this customer?" });
+    if (!confirmed) return;
+    try {
+      await api.delete(`/customers/${id}`);
       setCustomers(customers.filter(customer => customer.id !== id));
+    } catch (err) {
+      console.error("Failed to delete customer", err);
+      alert("Unable to delete customer");
     }
   };
 

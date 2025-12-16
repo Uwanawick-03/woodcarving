@@ -1,8 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { Search } from 'lucide-react';
 import { jsPDF } from 'jspdf';
-
-let __nextAdjustmentCounter = 6000;
+import { api } from './services/apiClient';
 
 export default function StockAdjustment() {
   const [items, setItems] = useState([]);
@@ -13,34 +12,28 @@ export default function StockAdjustment() {
   const [adjustments, setAdjustments] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
 
-  useEffect(() => {
+  const loadItems = useCallback(async () => {
     try {
-      const raw = localStorage.getItem('items');
-      if (raw) setItems(JSON.parse(raw));
-    } catch (err) { console.error('Failed to load items for stock adjustments', err); }
+      const data = await api.get('/items');
+      setItems(data || []);
+    } catch (err) {
+      console.error('Failed to load items for stock adjustments', err);
+    }
+  }, []);
 
+  const loadAdjustments = useCallback(async () => {
     try {
-      const rawAdj = localStorage.getItem('stock_adjustments');
-      if (rawAdj) setAdjustments(JSON.parse(rawAdj));
-    } catch (err) { console.error('Failed to load stock_adjustments', err); }
+      const data = await api.get('/stock-adjustments');
+      setAdjustments(data || []);
+    } catch (err) {
+      console.error('Failed to load stock adjustments', err);
+    }
   }, []);
 
   useEffect(() => {
-    try { localStorage.setItem('stock_adjustments', JSON.stringify(adjustments)); } catch (err) { console.error('Failed to persist stock_adjustments', err); }
-  }, [adjustments]);
-
-  useEffect(() => {
-    const handler = (ev) => {
-      try {
-        const src = ev?.detail ?? JSON.parse(localStorage.getItem('items') || '[]');
-        setItems(src || []);
-      } catch (err) { console.error('Failed handling items update in StockAdjustment', err); }
-    };
-    const storageHandler = (ev) => { if (ev.key === 'items') handler(ev); };
-    window.addEventListener('items_updated', handler);
-    window.addEventListener('storage', storageHandler);
-    return () => { window.removeEventListener('items_updated', handler); window.removeEventListener('storage', storageHandler); };
-  }, []);
+    loadItems();
+    loadAdjustments();
+  }, [loadItems, loadAdjustments]);
 
   const selectItem = (id) => {
     setSelectedItemId(id);
@@ -49,82 +42,169 @@ export default function StockAdjustment() {
     setReason('');
   };
 
-  const calculateNewStock = (it, qty) => {
-    const cur = Number(it.stock) || 0;
-    if (adjustType === 'Damage (Discard)') return Math.max(0, cur - Math.abs(qty));
-    if (adjustType === 'Correction (Add)') return cur + Math.abs(qty);
-    if (adjustType === 'Correction (Subtract)') return Math.max(0, cur - Math.abs(qty));
+  const calculateNewStock = (it, qty, typeOverride) => {
+    const cur = Number(it?.stock) || 0;
+    const t = typeOverride || adjustType;
+    if (t === 'Damage (Discard)' || t === 'Correction (Subtract)') return Math.max(0, cur - Math.abs(qty));
+    if (t === 'Correction (Add)') return cur + Math.abs(qty);
     return cur;
   };
 
-  const applyAdjustment = () => {
+  const applyAdjustment = async () => {
     if (!selectedItemId) return alert('Select an item to adjust');
     const qty = Number(adjustQty) || 0;
     if (qty <= 0) return alert('Adjustment quantity must be greater than 0');
 
-    const item = items.find(i => i.id === selectedItemId || i.itemId === selectedItemId);
+    const item = items.find(i => i.id === selectedItemId);
     if (!item) return alert('Selected item not found');
 
-    // protection: if Damage(Discard) ensure we don't subtract more than available
-    if (adjustType === 'Damage (Discard)' && qty > (Number(item.stock) || 0)) {
-      return alert('Cannot discard more than available stock');
+    if ((adjustType === 'Damage (Discard)' || adjustType === 'Correction (Subtract)') && qty > (Number(item.stock) || 0)) {
+      return alert('Cannot subtract more than available stock');
     }
 
-    const newStock = calculateNewStock(item, qty);
+    const newStockPreview = calculateNewStock(item, qty, adjustType);
 
-    const adj = {
-      id: `adj_${__nextAdjustmentCounter++}`,
-      itemId: item.id || item.itemId,
-      itemName: item.name || item.itemName,
-      date: new Date().toISOString().split('T')[0],
+    const payload = {
+      itemId: Number(item.id),
       type: adjustType,
       qty: qty,
       reason: reason || '',
-      previousStock: Number(item.stock) || 0,
-      newStock,
+      date: new Date().toISOString().split('T')[0]
     };
 
-    // persist adjustment
-    setAdjustments(prev => {
-      const next = [...prev, adj];
-      try { localStorage.setItem('stock_adjustments', JSON.stringify(next)); } catch (err) { console.error(err); }
-      return next;
-    });
-
-    // update items stock
     try {
-      const updated = items.map(it => {
-        if ((it.id || it.itemId) === (item.id || item.itemId)) return { ...it, stock: newStock };
-        return it;
-      });
-      setItems(updated);
-      try { localStorage.setItem('items', JSON.stringify(updated)); } catch (err) { console.error(err); }
-      try { window.dispatchEvent(new CustomEvent('items_updated', { detail: updated })); } catch (err) { console.error(err); }
-    } catch (err) { console.error('Failed to update item stock after adjustment', err); }
-
-    alert('Stock adjustment applied');
-    setSelectedItemId('');
-    setAdjustQty(0);
-    setReason('');
+      const saved = await api.post('/stock-adjustments', payload);
+      alert('Stock adjustment applied');
+      setAdjustments(prev => [...prev, saved]);
+      setSelectedItemId('');
+      setAdjustQty(0);
+      setReason('');
+      await loadItems(); // refresh stock from backend (already includes returned goods adjustments)
+    } catch (err) {
+      console.error('Failed to apply stock adjustment', err);
+      alert(err.message || 'Unable to apply stock adjustment');
+    }
   };
 
   const exportPDF = (a) => {
     try {
       const doc = new jsPDF({ unit: 'pt', format: 'a4' });
-      const margin = 40; let y = 40;
-      doc.setFontSize(16); doc.text('STOCK ADJUSTMENT', margin, y); y += 22;
-      doc.setFontSize(11);
-      doc.text(`Adjustment: ${a.id}`, margin, y); doc.text(`Date: ${a.date}`, margin + 320, y); y += 16;
-      doc.text(`Item: ${a.itemName}`, margin, y); y += 14;
-      doc.text(`Type: ${a.type}`, margin, y); y += 12;
-      doc.text(`Qty: ${a.qty}`, margin, y); y += 12;
-      if (a.reason) { doc.text(`Reason: ${a.reason}`, margin, y); y += 12; }
-      doc.text(`Previous Stock: ${a.previousStock} → New Stock: ${a.newStock}`, margin, y);
-      doc.save(`${a.id}.pdf`);
+
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const pageHeight = doc.internal.pageSize.getHeight();
+      const margin = 40;
+      const contentWidth = pageWidth - margin * 2;
+
+      const today = new Date();
+      const dateStamp = today.toISOString().slice(0, 10);
+
+      const headerTop = 34;
+      const footerH = 36;
+
+      const drawHeader = (pageNum) => {
+        doc.setFillColor(17, 24, 39);
+        doc.rect(0, 0, pageWidth, 64, 'F');
+
+        doc.setTextColor(255, 255, 255);
+        doc.setFontSize(16);
+        doc.setFont('helvetica', 'bold');
+        doc.text('WoodCarving Co.', margin, 28);
+
+        doc.setFontSize(11);
+        doc.setFont('helvetica', 'normal');
+        doc.text('Stock Adjustment Report', margin, 46);
+
+        doc.setTextColor(229, 231, 235);
+        doc.setFontSize(9);
+        doc.text(`Generated: ${today.toLocaleString()}`, pageWidth - margin, 28, { align: 'right' });
+        doc.text(`Page ${pageNum}`, pageWidth - margin, 46, { align: 'right' });
+
+        doc.setTextColor(17, 24, 39);
+      };
+
+      const drawFooter = () => {
+        const y = pageHeight - 24;
+        doc.setFontSize(8);
+        doc.setTextColor(107, 114, 128);
+        doc.text('Generated by WoodCarving Co. System', margin, y);
+        doc.text('Confidential', pageWidth - margin, y, { align: 'right' });
+        doc.setTextColor(17, 24, 39);
+      };
+
+      const drawMeta = (y) => {
+        doc.setDrawColor(229, 231, 235);
+        doc.setFillColor(248, 250, 252);
+        doc.rect(margin, y, contentWidth, 108, 'F');
+        doc.rect(margin, y, contentWidth, 108, 'S');
+
+        doc.setTextColor(17, 24, 39);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.text('Adjustment ID:', margin + 12, y + 22);
+        doc.text('Item:', margin + 12, y + 44);
+        doc.text('Type:', margin + 12, y + 66);
+        doc.text('Qty:', margin + 12, y + 88);
+
+        doc.setFont('helvetica', 'normal');
+        doc.text(`${a?.id || '-'}`, margin + 120, y + 22);
+        doc.text(`${a?.itemName || '-'}`, margin + 120, y + 44);
+        doc.text(`${a?.type || '-'}`, margin + 120, y + 66);
+        doc.text(`${a?.qty ?? '-'}`, margin + 120, y + 88);
+
+        doc.setFont('helvetica', 'bold');
+        doc.text('Date:', margin + contentWidth / 2 + 10, y + 22);
+        doc.text('Report Date:', margin + contentWidth / 2 + 10, y + 44);
+        doc.text('Stock Change:', margin + contentWidth / 2 + 10, y + 66);
+
+        doc.setFont('helvetica', 'normal');
+        doc.text(`${a?.date || '-'}`, margin + contentWidth / 2 + 110, y + 22);
+        doc.text(`${dateStamp}`, margin + contentWidth / 2 + 110, y + 44);
+        doc.text(`${a?.previousStock ?? '-'}  →  ${a?.newStock ?? '-'}`, margin + contentWidth / 2 + 110, y + 66);
+
+        return y + 120;
+      };
+
+      const drawReason = (y) => {
+        const maxY = pageHeight - margin - footerH;
+        let cursorY = y;
+
+        const reasonText = String(a?.reason || '').trim();
+        if (!reasonText) return cursorY;
+
+        if (cursorY + 48 > maxY) {
+          drawFooter();
+          doc.addPage();
+          drawHeader(2);
+          cursorY = headerTop + 48;
+        }
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.setTextColor(17, 24, 39);
+        doc.text('Reason', margin, cursorY + 12);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(9);
+        doc.setTextColor(55, 65, 81);
+        const split = doc.splitTextToSize(reasonText, contentWidth);
+        doc.text(split, margin, cursorY + 28);
+        doc.setTextColor(17, 24, 39);
+        return cursorY + 28 + split.length * 12;
+      };
+
+      drawHeader(1);
+      let y = headerTop + 48;
+      y = drawMeta(y);
+      y += 8;
+      y = drawReason(y);
+      drawFooter();
+
+      doc.save(`stock_adjustment_${a?.id || 'record'}_${dateStamp}.pdf`);
     } catch (err) { console.error('Failed to export adjustment PDF', err); alert('Failed to generate PDF'); }
   };
 
-  const filtered = items.filter(i => (i.name || i.itemName || '').toLowerCase().includes(searchTerm.toLowerCase()));
+  const filtered = items.filter(i => (i.name || '').toLowerCase().includes(searchTerm.toLowerCase()));
+
+  const selectedItem = items.find(i => i.id === selectedItemId);
 
   return (
     <div className="p-8">
@@ -141,8 +221,8 @@ export default function StockAdjustment() {
           </div>
           <div className="space-y-2 max-h-[60vh] overflow-y-auto">
             {filtered.map(it => (
-              <div key={it.id || it.itemId} onClick={() => selectItem(it.id || it.itemId)} className={`p-3 rounded border cursor-pointer ${selectedItemId === (it.id || it.itemId) ? 'bg-blue-50 border-blue-200' : 'bg-white'}`}>
-                <div className="font-semibold">{it.name || it.itemName}</div>
+              <div key={it.id} onClick={() => selectItem(it.id)} className={`p-3 rounded border cursor-pointer ${selectedItemId === it.id ? 'bg-blue-50 border-blue-200' : 'bg-white'}`}>
+                <div className="font-semibold">{it.name}</div>
                 <div className="text-xs text-gray-500">Stock: {it.stock || 0} • Price: Rs. {it.sellingPrice || it.price || 0}</div>
               </div>
             ))}
@@ -155,8 +235,8 @@ export default function StockAdjustment() {
           {selectedItemId ? (
             <>
               <div className="mb-4">
-                <div className="text-sm text-gray-600">Item: <span className="font-semibold">{(items.find(i => (i.id||i.itemId) === selectedItemId)?.name) || (items.find(i => (i.id||i.itemId) === selectedItemId)?.itemName)}</span></div>
-                <div className="text-sm text-gray-600">Current Stock: <span className="font-semibold">{items.find(i => (i.id||i.itemId) === selectedItemId)?.stock || 0}</span></div>
+                <div className="text-sm text-gray-600">Item: <span className="font-semibold">{selectedItem?.name}</span></div>
+                <div className="text-sm text-gray-600">Current Stock: <span className="font-semibold">{selectedItem?.stock || 0}</span></div>
               </div>
 
               <div className="grid grid-cols-3 gap-4 mb-4">
@@ -179,12 +259,12 @@ export default function StockAdjustment() {
               </div>
 
               <div className="mb-4 text-sm">
-                <div>New stock if applied: <span className="font-semibold">{calculateNewStock(items.find(i => (i.id||i.itemId) === selectedItemId) || { stock: 0 }, Number(adjustQty) || 0)}</span></div>
+                <div>New stock if applied: <span className="font-semibold">{calculateNewStock(selectedItem, Number(adjustQty) || 0)}</span></div>
               </div>
 
               <div className="flex gap-2">
                 <button onClick={applyAdjustment} className="bg-red-600 text-white px-4 py-2 rounded hover:bg-red-700">Apply Adjustment</button>
-                <button onClick={() => { const preview = { id: 'PREVIEW', date: new Date().toISOString().split('T')[0], itemId: selectedItemId, itemName: items.find(i => (i.id||i.itemId) === selectedItemId)?.name || items.find(i => (i.id||i.itemId) === selectedItemId)?.itemName, type: adjustType, qty: adjustQty, reason }; exportPDF(preview); }} className="bg-blue-100 px-4 py-2 rounded">Preview PDF</button>
+                <button onClick={() => { const preview = { id: 'PREVIEW', date: new Date().toISOString().split('T')[0], itemId: selectedItemId, itemName: selectedItem?.name, type: adjustType, qty: adjustQty, reason }; exportPDF(preview); }} className="bg-blue-100 px-4 py-2 rounded">Preview PDF</button>
               </div>
             </>
           ) : (

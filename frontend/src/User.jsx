@@ -1,12 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { X, Edit2, Trash2, Plus, Search } from "lucide-react";
+import { api } from "./services/apiClient";
+import { messageBox } from "./MessageBoxProvider";
 
-export default function User() {
-  const [users, setUsers] = useState([
-    { id: 1, name: "John Doe", email: "john@example.com", role: "Admin", status: "Active" },
-    { id: 2, name: "Jane Smith", email: "jane@example.com", role: "Manager", status: "Active" },
-    { id: 3, name: "Bob Johnson", email: "bob@example.com", role: "Staff", status: "Inactive" },
-  ]);
+export default function User({ currentUser }) {
+  const [users, setUsers] = useState([]);
 
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -14,6 +12,8 @@ export default function User() {
   const [formData, setFormData] = useState({
     name: "",
     email: "",
+    username: "",
+    password: "",
     role: "Staff",
     status: "Active",
   });
@@ -21,42 +21,124 @@ export default function User() {
   const roles = ["Admin", "Manager", "Staff", "Supervisor"];
   const statuses = ["Active", "Inactive"];
 
+  const [userPermissions, setUserPermissions] = useState({
+    canView: true,
+    canAdd: true,
+    canEdit: true,
+    canDelete: true,
+  });
+
+  // Load effective permissions for the logged-in role from backend RolePermission
+  useEffect(() => {
+    const role = currentUser?.role;
+    if (!role) return;
+
+    const loadPerms = async () => {
+      try {
+        const data = await api.get(`/permissions/${role}`);
+        if (data?.permissionsJson) {
+          const obj = JSON.parse(data.permissionsJson);
+          const arr = obj["User Management"] || [true, true, true, true];
+          setUserPermissions({
+            canView: !!arr[0],
+            canAdd: !!arr[1],
+            canEdit: !!arr[2],
+            canDelete: !!arr[3],
+          });
+        }
+      } catch (err) {
+        console.error("Failed to load role permissions", err);
+      }
+    };
+
+    loadPerms();
+  }, [currentUser]);
+
+  useEffect(() => {
+    loadUsers();
+  }, []);
+
+  const loadUsers = async () => {
+    try {
+      const data = await api.get("/users");
+      setUsers(data);
+    } catch (err) {
+      console.error("Failed to load users", err);
+      alert("Failed to load users from server");
+    }
+  };
+
   // Add new user
   const handleAdd = () => {
+    if (!userPermissions.canAdd) {
+      alert("You do not have permission to add users.");
+      return;
+    }
     setEditingId(null);
-    setFormData({ name: "", email: "", role: "Staff", status: "Active" });
+    setFormData({ name: "", email: "", username: "", password: "", role: "Staff", status: "Active" });
     setShowModal(true);
   };
 
   // Edit user
   const handleEdit = (user) => {
+    if (!userPermissions.canEdit) {
+      alert("You do not have permission to edit users.");
+      return;
+    }
     setEditingId(user.id);
-    setFormData(user);
+    setFormData({ ...user, password: "" });
     setShowModal(true);
   };
 
   // Delete user
-  const handleDelete = (id) => {
-    if (window.confirm("Are you sure you want to delete this user?")) {
+  const handleDelete = async (id) => {
+    if (!userPermissions.canDelete) {
+      alert("You do not have permission to delete users.");
+      return;
+    }
+    const confirmed = await messageBox.confirm({ title: "Delete User", message: "Are you sure you want to delete this user?" });
+    if (!confirmed) return;
+    try {
+      await api.delete(`/users/${id}`);
       setUsers(users.filter((user) => user.id !== id));
+    } catch (err) {
+      console.error("Delete failed", err);
+      alert("Unable to delete user");
     }
   };
 
   // Save user
-  const handleSave = () => {
-    if (!formData.name || !formData.email) {
-      alert("Please fill all fields");
+  const handleSave = async () => {
+    const creating = !editingId;
+    if (creating && !userPermissions.canAdd) {
+      alert("You do not have permission to add users.");
+      return;
+    }
+    if (!creating && !userPermissions.canEdit) {
+      alert("You do not have permission to edit users.");
+      return;
+    }
+    if (!formData.name || !formData.email || (!editingId && (!formData.username || !formData.password))) {
+      alert("Please fill all required fields");
       return;
     }
 
-    if (editingId) {
-      setUsers(users.map((user) => (user.id === editingId ? { ...formData, id: editingId } : user)));
-    } else {
-      setUsers([...users, { ...formData, id: Date.now() }]);
+    try {
+      if (editingId) {
+        const payload = { ...formData, id: editingId };
+        if (!payload.password) delete payload.password;
+        const updated = await api.put(`/users/${editingId}`, payload);
+        setUsers(users.map((user) => (user.id === editingId ? updated : user)));
+      } else {
+        const created = await api.post("/users", formData);
+        setUsers([...users, created]);
+      }
+      setShowModal(false);
+      setFormData({ name: "", email: "", username: "", password: "", role: "Staff", status: "Active" });
+    } catch (err) {
+      console.error("Save failed", err);
+      alert(err.message || "Unable to save user");
     }
-
-    setShowModal(false);
-    setFormData({ name: "", email: "", role: "Staff", status: "Active" });
   };
 
   // Filter users
@@ -88,14 +170,16 @@ export default function User() {
           />
         </div>
 
-        {/* Add User Button */}
-        <button
-          onClick={handleAdd}
-          className="flex items-center gap-2 bg-blue-600 text-white px-6 py-2 rounded-lg hover:bg-blue-700 transition-colors duration-200 font-semibold"
-        >
-          <Plus size={20} />
-          Add User
-        </button>
+        {/* Add User Button (hidden if role cannot add) */}
+        {userPermissions.canAdd && (
+          <button
+            onClick={handleAdd}
+            className="flex items-center gap-2 bg-blue-600 text-white px-6 py-2 rounded-lg hover:bg-blue-700 transition-colors duration-200 font-semibold"
+          >
+            <Plus size={20} />
+            Add User
+          </button>
+        )}
       </div>
 
       {/* Users Table */}
@@ -135,20 +219,24 @@ export default function User() {
                     </td>
                     <td className="px-6 py-4 text-center">
                       <div className="flex gap-2 justify-center">
-                        <button
-                          onClick={() => handleEdit(user)}
-                          className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
-                          title="Edit user"
-                        >
-                          <Edit2 size={18} />
-                        </button>
-                        <button
-                          onClick={() => handleDelete(user.id)}
-                          className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                          title="Delete user"
-                        >
-                          <Trash2 size={18} />
-                        </button>
+                        {userPermissions.canEdit && (
+                          <button
+                            onClick={() => handleEdit(user)}
+                            className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                            title="Edit user"
+                          >
+                            <Edit2 size={18} />
+                          </button>
+                        )}
+                        {userPermissions.canDelete && (
+                          <button
+                            onClick={() => handleDelete(user.id)}
+                            className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                            title="Delete user"
+                          >
+                            <Trash2 size={18} />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -214,6 +302,34 @@ export default function User() {
                   value={formData.email}
                   onChange={(e) => setFormData({ ...formData, email: e.target.value })}
                   placeholder="Enter email address"
+                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              {/* Username (required for backend) */}
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  Username {editingId ? "" : "*"}
+                </label>
+                <input
+                  type="text"
+                  value={formData.username}
+                  onChange={(e) => setFormData({ ...formData, username: e.target.value })}
+                  placeholder="Enter username"
+                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              {/* Password (required for new users) */}
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  Password {editingId ? "(leave blank to keep current)" : "*"}
+                </label>
+                <input
+                  type="password"
+                  value={formData.password}
+                  onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                  placeholder={editingId ? "Leave blank to keep existing password" : "Enter password"}
                   className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>

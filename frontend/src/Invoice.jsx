@@ -1,8 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Search, Download, Eye } from 'lucide-react';
 import { jsPDF } from 'jspdf';
-
-let __nextInvoiceCounter = 9000;
+import { api } from './services/apiClient';
 
 export default function Invoice() {
   const [orders, setOrders] = useState([]);
@@ -13,39 +12,22 @@ export default function Invoice() {
   const [payments, setPayments] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
 
-  useEffect(() => {
+  // Load sales orders (pending) and invoices from backend
+  const loadData = async () => {
     try {
-      const raw = localStorage.getItem('sales_orders');
-      const parsed = raw ? JSON.parse(raw) : [];
-      // show orders not yet invoiced and not cancelled
-      setOrders(parsed.filter(o => !o.invoiceId && o.status !== 'Cancelled'));
+      const [ordersRes, invoicesRes] = await Promise.all([
+        api.get('/sales-orders'),
+        api.get('/invoices'),
+      ]);
+      setOrders((ordersRes || []).filter(o => !o.invoiceId && o.status !== 'Cancelled'));
+      setInvoices(invoicesRes || []);
     } catch (err) {
-      console.error('Failed to load sales_orders for invoices', err);
+      console.error('Failed to load data for invoices', err);
     }
-    try {
-      const rawInv = localStorage.getItem('invoices');
-      if (rawInv) setInvoices(JSON.parse(rawInv));
-    } catch (err) { console.error('Failed to load invoices', err); }
-  }, []);
+  };
 
   useEffect(() => {
-    try {
-      localStorage.setItem('invoices', JSON.stringify(invoices));
-    } catch (err) { console.error('Failed to persist invoices', err); }
-  }, [invoices]);
-
-  useEffect(() => {
-    // listen for sales_orders updates
-    const handler = (ev) => {
-      try {
-        const ordersSrc = ev?.detail ?? JSON.parse(localStorage.getItem('sales_orders') || '[]');
-        setOrders((ordersSrc || []).filter(o => !o.invoiceId && o.status !== 'Cancelled'));
-      } catch (err) { console.error('Failed handling sales_orders update in Invoice', err); }
-    };
-    const storageHandler = (ev) => { if (ev.key === 'sales_orders') handler(ev); };
-    window.addEventListener('sales_orders_updated', handler);
-    window.addEventListener('storage', storageHandler);
-    return () => { window.removeEventListener('sales_orders_updated', handler); window.removeEventListener('storage', storageHandler); };
+    loadData();
   }, []);
 
   const selectOrder = (id) => {
@@ -75,7 +57,7 @@ export default function Invoice() {
   const paymentsTotal = () => payments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
   const remainingDue = () => Math.max(0, calculateTotals().total - paymentsTotal());
 
-  const checkout = () => {
+  const checkout = async () => {
     if (!selectedOrderId) return alert('Select a sales order to invoice');
     if (invoiceItems.length === 0) return alert('No items to invoice');
     if (invoiceItems.some(it => !it.invoiceQty || Number(it.invoiceQty) <= 0)) return alert('All invoice quantities must be > 0');
@@ -86,10 +68,9 @@ export default function Invoice() {
     const paid = paymentsTotal();
     if (paid !== total) return alert(`Payment total (Rs. ${paid}) must equal invoice total (Rs. ${total})`);
 
-    const invoice = {
-      id: `inv_${__nextInvoiceCounter++}`,
+    const invoicePayload = {
       invoiceNumber: `INV-2025-${String(invoices.length + 1).padStart(3, '0')}`,
-      orderId: selectedOrderId,
+      orderId: selectedOrderId ? Number(selectedOrderId) : null,
       issuedDate: new Date().toISOString().split('T')[0],
       items: invoiceItems,
       subTotal: sub,
@@ -99,62 +80,296 @@ export default function Invoice() {
       payments,
     };
 
-    // persist invoice
-    setInvoices(prev => {
-      const next = [...prev, invoice];
-      try { localStorage.setItem('invoices', JSON.stringify(next)); } catch (err) { console.error(err); }
-      return next;
-    });
-
-    // update sales_orders mark invoiceId
     try {
-      const raw = localStorage.getItem('sales_orders');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        const updated = parsed.map(o => o.id === selectedOrderId ? { ...o, invoiceId: invoice.id, status: 'Completed' } : o);
-        localStorage.setItem('sales_orders', JSON.stringify(updated));
-        // dispatch update
-        try { window.dispatchEvent(new CustomEvent('sales_orders_updated', { detail: updated })); } catch (err) { console.error(err); }
-        // refresh local orders list
-        setOrders(updated.filter(o => !o.invoiceId && o.status !== 'Cancelled'));
-      }
-    } catch (err) { console.error('Failed to update sales_orders after invoice', err); }
-
-    // reset selection
-    setSelectedOrderId('');
-    setInvoiceItems([]);
-    setPayments([]);
-    alert('Invoice created');
+      await api.post('/invoices', invoicePayload);
+      // backend updates sales order status and invoiceId; reload data
+      await loadData();
+      // reset selection
+      setSelectedOrderId('');
+      setInvoiceItems([]);
+      setPayments([]);
+      alert('Invoice created');
+    } catch (err) {
+      console.error('Failed to create invoice', err);
+      alert(err.message || 'Failed to create invoice');
+    }
   };
 
   const exportPDF = (inv) => {
     try {
       const doc = new jsPDF({ unit: 'pt', format: 'a4' });
-      const margin = 40; let y = 40;
-      doc.setFontSize(16); doc.text('INVOICE', margin, y); y += 22;
-      doc.setFontSize(11);
-      doc.text(`Invoice: ${inv.invoiceNumber}`, margin, y);
-      doc.text(`Date: ${inv.issuedDate}`, margin + 300, y); y += 16;
-      doc.text(`Order: ${inv.orderId}`, margin, y); y += 16;
-      doc.text('Items:', margin, y); y += 12;
-      inv.items.forEach(it => {
-        const price = it.unitPrice || it.unitCost || 0;
-        const line = `${it.itemName} — Qty: ${it.invoiceQty} × ${price} = ${it.invoiceQty * price}`;
-        const split = doc.splitTextToSize(line, 500);
-        doc.text(split, margin, y); y += split.length * 12 + 6;
-        if (y > 750) { doc.addPage(); y = 40; }
-      });
-      y += 6; doc.text(`Subtotal: Rs. ${inv.subTotal}`, margin, y); y += 14;
-      doc.text(`Tax: Rs. ${inv.tax}`, margin, y); y += 14;
-      doc.text(`Total: Rs. ${inv.total}`, margin, y); y += 18;
-      if (inv.payments && inv.payments.length) {
-        doc.text('Payments:', margin, y); y += 12;
-        inv.payments.forEach(p => {
-          doc.text(`${p.method}: Rs. ${p.amount}`, margin + 10, y); y += 12;
-          if (y > 750) { doc.addPage(); y = 40; }
+
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const pageHeight = doc.internal.pageSize.getHeight();
+      const margin = 40;
+      const contentWidth = pageWidth - margin * 2;
+
+      const today = new Date();
+      const dateStamp = today.toISOString().slice(0, 10);
+      const currency = (n) => `Rs. ${(Number(n) || 0).toFixed(2)}`;
+
+      const items = inv?.items || [];
+
+      const rowH = 22;
+      const headerH = 26;
+      const footerH = 36;
+      const headerTop = 34;
+
+      const tableCols = [
+        { key: 'item', label: 'Item', w: 250, align: 'left' },
+        { key: 'qty', label: 'Qty', w: 60, align: 'right' },
+        { key: 'unit', label: 'Unit Price (Rs.)', w: 110, align: 'right' },
+        { key: 'total', label: 'Line Total (Rs.)', w: 120, align: 'right' },
+      ];
+
+      const totalDefinedWidth = tableCols.reduce((s, c) => s + c.w, 0);
+      if (totalDefinedWidth !== contentWidth) {
+        const delta = contentWidth - totalDefinedWidth;
+        tableCols[0].w = Math.max(180, tableCols[0].w + delta);
+      }
+
+      const drawHeader = (pageNum) => {
+        doc.setFillColor(17, 24, 39);
+        doc.rect(0, 0, pageWidth, 64, 'F');
+
+        doc.setTextColor(255, 255, 255);
+        doc.setFontSize(16);
+        doc.setFont('helvetica', 'bold');
+        doc.text('WoodCarving Co.', margin, 28);
+
+        doc.setFontSize(11);
+        doc.setFont('helvetica', 'normal');
+        doc.text('Invoice', margin, 46);
+
+        doc.setTextColor(229, 231, 235);
+        doc.setFontSize(9);
+        doc.text(`Generated: ${today.toLocaleString()}`, pageWidth - margin, 28, { align: 'right' });
+        doc.text(`Page ${pageNum}`, pageWidth - margin, 46, { align: 'right' });
+
+        doc.setTextColor(17, 24, 39);
+      };
+
+      const drawFooter = () => {
+        const y = pageHeight - 24;
+        doc.setFontSize(8);
+        doc.setTextColor(107, 114, 128);
+        doc.text('Generated by WoodCarving Co. System', margin, y);
+        doc.text('Confidential', pageWidth - margin, y, { align: 'right' });
+        doc.setTextColor(17, 24, 39);
+      };
+
+      const drawMeta = (y) => {
+        doc.setDrawColor(229, 231, 235);
+        doc.setFillColor(248, 250, 252);
+        doc.rect(margin, y, contentWidth, 86, 'F');
+        doc.rect(margin, y, contentWidth, 86, 'S');
+
+        doc.setTextColor(17, 24, 39);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.text('Invoice No:', margin + 12, y + 22);
+        doc.text('Order ID:', margin + 12, y + 44);
+        doc.text('Payment Method:', margin + 12, y + 66);
+
+        doc.setFont('helvetica', 'normal');
+        doc.text(`${inv?.invoiceNumber || '-'}`, margin + 110, y + 22);
+        doc.text(`${inv?.orderId ?? '-'}`, margin + 110, y + 44);
+        doc.text(`${inv?.paymentMethod || '-'}`, margin + 110, y + 66);
+
+        doc.setFont('helvetica', 'bold');
+        doc.text('Issued Date:', margin + contentWidth / 2 + 10, y + 22);
+        doc.text('Report Date:', margin + contentWidth / 2 + 10, y + 44);
+
+        doc.setFont('helvetica', 'normal');
+        doc.text(`${inv?.issuedDate || '-'}`, margin + contentWidth / 2 + 95, y + 22);
+        doc.text(`${dateStamp}`, margin + contentWidth / 2 + 95, y + 44);
+
+        return y + 98;
+      };
+
+      const drawTableHeader = (y) => {
+        doc.setFillColor(243, 244, 246);
+        doc.rect(margin, y, contentWidth, headerH, 'F');
+        doc.setDrawColor(229, 231, 235);
+        doc.rect(margin, y, contentWidth, headerH);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9);
+        doc.setTextColor(17, 24, 39);
+
+        let x = margin;
+        tableCols.forEach((c) => {
+          const tx = c.align === 'right' ? x + c.w - 8 : x + 8;
+          doc.text(c.label, tx, y + 17, { align: c.align });
+          x += c.w;
+        });
+        doc.setFont('helvetica', 'normal');
+        return y + headerH;
+      };
+
+      const drawRow = (it, y, shaded) => {
+        if (shaded) {
+          doc.setFillColor(249, 250, 251);
+          doc.rect(margin, y, contentWidth, rowH, 'F');
+        }
+        doc.setDrawColor(229, 231, 235);
+        doc.line(margin, y + rowH, margin + contentWidth, y + rowH);
+
+        const qty = Number(it?.invoiceQty ?? it?.qty) || 0;
+        const unit = Number(it?.unitPrice ?? it?.unitCost) || 0;
+        const lineTotal = qty * unit;
+
+        const values = {
+          item: it?.itemName || '-',
+          qty: String(qty),
+          unit: currency(unit),
+          total: currency(lineTotal),
+        };
+
+        doc.setFontSize(9);
+        doc.setTextColor(17, 24, 39);
+
+        let x = margin;
+        tableCols.forEach((c) => {
+          const padL = 8;
+          const padR = 8;
+          const maxW = c.w - padL - padR;
+          const text = values[c.key];
+
+          if (c.key === 'item') {
+            const clipped = doc.splitTextToSize(String(text), maxW)[0] || '';
+            doc.text(clipped, x + padL, y + 15);
+          } else if (c.align === 'right') {
+            doc.text(String(text), x + c.w - padR, y + 15, { align: 'right' });
+          } else {
+            const clipped = doc.splitTextToSize(String(text), maxW)[0] || '';
+            doc.text(clipped, x + padL, y + 15);
+          }
+          x += c.w;
+        });
+      };
+
+      const drawTotalsAndPayments = (y) => {
+        const maxY = pageHeight - margin - footerH;
+        let cursorY = y;
+
+        const subTotal = Number(inv?.subTotal) || 0;
+        const tax = Number(inv?.tax) || 0;
+        const total = Number(inv?.total) || 0;
+
+        if (cursorY + 62 > maxY) {
+          drawFooter();
+          doc.addPage();
+          cursorY = headerTop + 48;
+        }
+
+        doc.setDrawColor(229, 231, 235);
+        doc.setFillColor(248, 250, 252);
+        doc.rect(margin, cursorY, contentWidth, 54, 'F');
+        doc.rect(margin, cursorY, contentWidth, 54, 'S');
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.setTextColor(17, 24, 39);
+        doc.text('Subtotal:', margin + 12, cursorY + 18);
+        doc.text('Tax:', margin + 12, cursorY + 34);
+        doc.text('Total:', margin + 12, cursorY + 50);
+
+        doc.setFont('helvetica', 'normal');
+        doc.text(currency(subTotal), margin + contentWidth - 12, cursorY + 18, { align: 'right' });
+        doc.text(currency(tax), margin + contentWidth - 12, cursorY + 34, { align: 'right' });
+        doc.setFont('helvetica', 'bold');
+        doc.text(currency(total), margin + contentWidth - 12, cursorY + 50, { align: 'right' });
+        doc.setFont('helvetica', 'normal');
+
+        cursorY += 66;
+
+        const payments = inv?.payments || [];
+        if (payments.length) {
+          if (cursorY + 40 > maxY) {
+            drawFooter();
+            doc.addPage();
+            cursorY = headerTop + 48;
+          }
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(10);
+          doc.setTextColor(17, 24, 39);
+          doc.text('Payments', margin, cursorY + 12);
+
+          // Move the cursor below the section heading before listing payment lines
+          cursorY += 26;
+
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(9);
+          doc.setTextColor(55, 65, 81);
+
+          const lineH = 14;
+          payments.forEach((p) => {
+            if (cursorY + lineH > maxY) {
+              drawFooter();
+              doc.addPage();
+              cursorY = headerTop + 48;
+
+              // Repeat section heading on new page for clarity
+              doc.setFont('helvetica', 'bold');
+              doc.setFontSize(10);
+              doc.setTextColor(17, 24, 39);
+              doc.text('Payments', margin, cursorY + 12);
+              cursorY += 26;
+              doc.setFont('helvetica', 'normal');
+              doc.setFontSize(9);
+              doc.setTextColor(55, 65, 81);
+            }
+            doc.text(`${p?.method || '-'}: ${currency(p?.amount)}`, margin + 10, cursorY);
+            cursorY += lineH;
+          });
+          doc.setTextColor(17, 24, 39);
+          cursorY += 12;
+        }
+
+        return cursorY;
+      };
+
+      let pageNum = 1;
+      drawHeader(pageNum);
+      let y = headerTop + 48;
+      y = drawMeta(y);
+
+      y = drawTableHeader(y);
+      const startY = y;
+      const maxY = pageHeight - margin - footerH;
+
+      if (items.length === 0) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(10);
+        doc.setTextColor(107, 114, 128);
+        doc.text('No items in this invoice.', margin, y + 18);
+        y += 30;
+        doc.setTextColor(17, 24, 39);
+      } else {
+        items.forEach((it, idx) => {
+          if (y + rowH > maxY) {
+            drawFooter();
+            doc.addPage();
+            pageNum += 1;
+            drawHeader(pageNum);
+            y = headerTop + 48;
+            y = drawMeta(y);
+            y = drawTableHeader(y);
+          }
+          drawRow(it, y, idx % 2 === 0);
+          y += rowH;
         });
       }
-      doc.save(`${inv.invoiceNumber}.pdf`);
+
+      doc.setDrawColor(229, 231, 235);
+      doc.rect(margin, startY - headerH, contentWidth, (y - (startY - headerH)), 'S');
+
+      y = drawTotalsAndPayments(y);
+      drawFooter();
+
+      doc.save(`${inv?.invoiceNumber || 'invoice'}_${dateStamp}.pdf`);
     } catch (err) { console.error('Failed to export invoice PDF', err); alert('Failed to generate PDF'); }
   };
 

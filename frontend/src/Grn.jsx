@@ -1,36 +1,11 @@
 import { useState, useEffect } from 'react';
 import { Search, Edit2, Trash2, Download, Plus, Eye } from 'lucide-react';
 import { jsPDF } from 'jspdf';
-
-// Module counter for GRN id
-let __nextGRNCounter = 3000;
+import { api } from './services/apiClient';
+import { messageBox } from './MessageBoxProvider';
 
 export default function Grn() {
   const [availableSuppliers, setAvailableSuppliers] = useState([]);
-
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem('suppliers');
-      if (raw) setAvailableSuppliers(JSON.parse(raw));
-    } catch (err) {
-      console.error('Failed to load suppliers from localStorage', err);
-    }
-  }, []);
-
-  useEffect(() => {
-    const handler = (ev) => {
-      try {
-        setAvailableSuppliers(ev?.detail ?? JSON.parse(localStorage.getItem('suppliers') || '[]'));
-      } catch (err) {
-        console.error('Failed to parse suppliers update for GRN', err);
-      }
-    };
-    const storageHandler = (ev) => { if (ev.key === 'suppliers') handler(ev); };
-    window.addEventListener('suppliers_updated', handler);
-    window.addEventListener('storage', storageHandler);
-    return () => { window.removeEventListener('suppliers_updated', handler); window.removeEventListener('storage', storageHandler); };
-  }, []);
-
   const [grns, setGrns] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [editingId, setEditingId] = useState(null);
@@ -46,39 +21,24 @@ export default function Grn() {
 
   const [availablePOs, setAvailablePOs] = useState([]);
 
-  // load POs from localStorage (written by PurchaseOrder.jsx)
+  // Load suppliers, POs and existing GRNs from backend
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem('purchase_orders');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        // show only POs that are marked Received (available to create GRN from)
-        setAvailablePOs(parsed.filter(p => p.status === 'Received'));
-      }
-    } catch (err) {
-      console.error('Failed to load purchase_orders for GRN', err);
-    }
-  }, []);
-
-  // Listen for updates to purchase_orders (same-window custom event) or storage events (cross-window)
-  useEffect(() => {
-    const handler = (ev) => {
+    const loadAll = async () => {
       try {
-        const orders = ev?.detail ?? JSON.parse(localStorage.getItem('purchase_orders') || '[]');
-        setAvailablePOs((orders || []).filter(p => p.status === 'Received'));
+        const [suppliers, pos, existingGrns] = await Promise.all([
+          api.get('/suppliers'),
+          api.get('/purchase-orders'),
+          api.get('/grns'),
+        ]);
+        setAvailableSuppliers(suppliers || []);
+        // POs eligible for GRN: anything not Cancelled
+        setAvailablePOs((pos || []).filter(p => p.status !== 'Cancelled'));
+        setGrns(existingGrns || []);
       } catch (err) {
-        console.error('Failed to handle purchase_orders_updated for GRN', err);
+        console.error('Failed to load GRN lookups', err);
       }
     };
-    const storageHandler = (ev) => {
-      if (ev.key === 'purchase_orders') handler(ev);
-    };
-    window.addEventListener('purchase_orders_updated', handler);
-    window.addEventListener('storage', storageHandler);
-    return () => {
-      window.removeEventListener('purchase_orders_updated', handler);
-      window.removeEventListener('storage', storageHandler);
-    };
+    loadAll();
   }, []);
 
   const resetForm = () => {
@@ -97,7 +57,7 @@ export default function Grn() {
     setForm(prev => ({ ...prev, items: prev.items.filter((_, i) => i !== idx) }));
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!form.poId) return alert('Please select a Purchase Order');
     if (form.items.length === 0) return alert('Add at least one received item');
@@ -107,50 +67,38 @@ export default function Grn() {
 
     const totalAmount = form.items.reduce((s, it) => s + (it.confirmedQty * it.unitCost), 0);
 
-    if (editingId) {
-      setGrns(prev => prev.map(g => g.id === editingId ? { ...g, ...form, totalAmount } : g));
-      resetForm();
-      return;
-    }
+    const supplierName = availableSuppliers.find(s => String(s.id) === String(form.supplierId))?.name || '';
 
-    const newGrn = {
-      id: `grn_${__nextGRNCounter++}`,
-      grnNumber: `GRN-2025-${String(grns.length + 1).padStart(3, '0')}`,
-      supplierId: form.supplierId,
-      supplierName: availableSuppliers.find(s => s.id === form.supplierId)?.name || '',
-      poId: form.poId,
+    const payload = {
+      grnNumber: editingId ? grns.find(g => g.id === editingId)?.grnNumber : null,
+      supplierId: form.supplierId ? Number(form.supplierId) : null,
+      supplierName,
+      poId: form.poId ? Number(form.poId) : null,
       poNumber: form.poNumber,
       receivedDate: form.receivedDate,
       items: form.items,
       totalAmount,
       notes: form.notes,
     };
-    setGrns(prev => [...prev, newGrn]);
 
-    // If the GRN was created against a PO, mark that PO as Received in localStorage
-    if (form.poId) {
-      try {
-        const raw = localStorage.getItem('purchase_orders');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          console.log(`[GRN] Before update: ${parsed.length} POs. Marking PO id=${form.poId} as Received.`);
-          const updated = parsed.map(po => {
-            if (po.id === form.poId) {
-              console.log(`[GRN] Updated PO ${po.id} status from ${po.status} to Received`);
-              return { ...po, status: 'Received' };
-            }
-            return po;
-          });
-          console.log(`[GRN] After update: ${updated.length} POs. Received count: ${updated.filter(p => p.status === 'Received').length}`);
-          localStorage.setItem('purchase_orders', JSON.stringify(updated));
-          setAvailablePOs(updated);
-        }
-      } catch (err) {
-        console.error('Failed to update purchase_orders after creating GRN', err);
+    try {
+      if (editingId) {
+        const updated = await api.put(`/grns/${editingId}`, { ...payload, id: editingId });
+        setGrns(prev => prev.map(g => g.id === editingId ? updated : g));
+      } else {
+        payload.grnNumber = `GRN-2025-${String(grns.length + 1).padStart(3, '0')}`;
+        const created = await api.post('/grns', payload);
+        setGrns(prev => [...prev, created]);
+
+        // refresh purchase orders so status changes are reflected
+        const pos = await api.get('/purchase-orders');
+        setAvailablePOs((pos || []).filter(p => p.status !== 'Cancelled'));
       }
+      resetForm();
+    } catch (err) {
+      console.error('Failed to save GRN', err);
+      alert(err.message || 'Unable to save GRN');
     }
-
-    resetForm();
   };
 
   const handleEdit = (g) => {
@@ -159,9 +107,16 @@ export default function Grn() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleDelete = (id) => {
-    if (!confirm('Delete GRN?')) return;
-    setGrns(prev => prev.filter(g => g.id !== id));
+  const handleDelete = async (id) => {
+    const confirmed = await messageBox.confirm({ title: 'Delete GRN', message: 'Delete this GRN?' });
+    if (!confirmed) return;
+    try {
+      await api.delete(`/grns/${id}`);
+      setGrns(prev => prev.filter(g => g.id !== id));
+    } catch (err) {
+      console.error('Failed to delete GRN', err);
+      alert(err.message || 'Unable to delete GRN');
+    }
   };
 
   const filtered = grns.filter(g =>
@@ -175,32 +130,249 @@ export default function Grn() {
   const generatePDF = (g) => {
     try {
       const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const pageHeight = doc.internal.pageSize.getHeight();
       const margin = 40;
-      let y = 40;
-      doc.setFontSize(16);
-      doc.text('GOODS RECEIVED NOTE (GRN)', margin, y);
-      y += 22;
-      doc.setFontSize(11);
-      doc.text(`GRN: ${g.grnNumber}`, margin, y);
-      doc.text(`Date: ${g.receivedDate}`, margin + 300, y);
-      y += 16;
-      doc.text(`Supplier: ${g.supplierName}`, margin, y);
-      doc.text(`PO: ${g.poNumber || '—'}`, margin + 300, y);
-      y += 18;
-      doc.text('Items:', margin, y);
-      y += 14;
-      g.items.forEach(it => {
-        const line = `${it.itemName} | Ordered: ${it.orderedQty} | Received: ${it.receivedQty} | Confirmed: ${it.confirmedQty} × ${formatCurrency(it.unitCost)} = ${formatCurrency(it.confirmedQty * it.unitCost)}`;
-        const split = doc.splitTextToSize(line, 500);
-        doc.text(split, margin, y);
-        y += split.length * 12 + 6;
-        if (y > 750) { doc.addPage(); y = 40; }
-      });
-      y += 6;
-      doc.text(`Total: ${formatCurrency(g.totalAmount)}`, margin, y);
-      y += 18;
-      doc.text(`Notes: ${g.notes || 'None'}`, margin, y);
-      doc.save(`${g.grnNumber}.pdf`);
+      const contentWidth = pageWidth - margin * 2;
+
+      const today = new Date();
+      const dateStamp = today.toISOString().slice(0, 10);
+      const currency = (n) => `Rs. ${(Number(n) || 0).toFixed(2)}`;
+
+      const items = g?.items || [];
+      const totalAmount = Number(g?.totalAmount) || items.reduce((s, it) => s + ((Number(it?.confirmedQty) || 0) * (Number(it?.unitCost) || 0)), 0);
+
+      const rowH = 22;
+      const headerH = 26;
+      const footerH = 36;
+      const headerTop = 34;
+
+      const tableCols = [
+        // Keep total width within A4 content width (page width - margins)
+        { key: 'item', label: 'Item', w: 170, align: 'left' },
+        { key: 'ordered', label: 'Ordered', w: 55, align: 'right' },
+        { key: 'received', label: 'Received', w: 55, align: 'right' },
+        { key: 'confirmed', label: 'Confirmed', w: 60, align: 'right' },
+        { key: 'unit', label: 'Unit Cost (Rs.)', w: 85, align: 'right' },
+        { key: 'line', label: 'Line Total (Rs.)', w: 90, align: 'right' },
+      ];
+
+      const totalDefinedWidth = tableCols.reduce((s, c) => s + c.w, 0);
+      if (totalDefinedWidth !== contentWidth) {
+        const delta = contentWidth - totalDefinedWidth;
+        tableCols[0].w = Math.max(160, tableCols[0].w + delta);
+      }
+
+      const drawHeader = (pageNum) => {
+        doc.setFillColor(17, 24, 39);
+        doc.rect(0, 0, pageWidth, 64, 'F');
+
+        doc.setTextColor(255, 255, 255);
+        doc.setFontSize(16);
+        doc.setFont('helvetica', 'bold');
+        doc.text('WoodCarving Co.', margin, 28);
+
+        doc.setFontSize(11);
+        doc.setFont('helvetica', 'normal');
+        doc.text('Goods Received Note (GRN)', margin, 46);
+
+        doc.setTextColor(229, 231, 235);
+        doc.setFontSize(9);
+        doc.text(`Generated: ${today.toLocaleString()}`, pageWidth - margin, 28, { align: 'right' });
+        doc.text(`Page ${pageNum}`, pageWidth - margin, 46, { align: 'right' });
+
+        doc.setTextColor(17, 24, 39);
+      };
+
+      const drawFooter = () => {
+        const y = pageHeight - 24;
+        doc.setFontSize(8);
+        doc.setTextColor(107, 114, 128);
+        doc.text('Generated by WoodCarving Co. System', margin, y);
+        doc.text('Confidential', pageWidth - margin, y, { align: 'right' });
+        doc.setTextColor(17, 24, 39);
+      };
+
+      const drawMeta = (y) => {
+        doc.setDrawColor(229, 231, 235);
+        doc.setFillColor(248, 250, 252);
+        doc.rect(margin, y, contentWidth, 86, 'F');
+        doc.rect(margin, y, contentWidth, 86, 'S');
+
+        doc.setTextColor(17, 24, 39);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.text('GRN Number:', margin + 12, y + 22);
+        doc.text('Supplier:', margin + 12, y + 44);
+        doc.text('PO Number:', margin + 12, y + 66);
+
+        doc.setFont('helvetica', 'normal');
+        doc.text(`${g?.grnNumber || '-'}`, margin + 110, y + 22);
+        doc.text(`${g?.supplierName || '-'}`, margin + 110, y + 44);
+        doc.text(`${g?.poNumber || '—'}`, margin + 110, y + 66);
+
+        doc.setFont('helvetica', 'bold');
+        doc.text('Received Date:', margin + contentWidth / 2 + 10, y + 22);
+        doc.text('Report Date:', margin + contentWidth / 2 + 10, y + 44);
+
+        doc.setFont('helvetica', 'normal');
+        doc.text(`${g?.receivedDate || '-'}`, margin + contentWidth / 2 + 110, y + 22);
+        doc.text(`${dateStamp}`, margin + contentWidth / 2 + 110, y + 44);
+
+        return y + 98;
+      };
+
+      const drawTableHeader = (y) => {
+        doc.setFillColor(243, 244, 246);
+        doc.rect(margin, y, contentWidth, headerH, 'F');
+        doc.setDrawColor(229, 231, 235);
+        doc.rect(margin, y, contentWidth, headerH);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9);
+        doc.setTextColor(17, 24, 39);
+
+        let x = margin;
+        tableCols.forEach((c) => {
+          const tx = c.align === 'right' ? x + c.w - 8 : x + 8;
+          doc.text(c.label, tx, y + 17, { align: c.align });
+          x += c.w;
+        });
+        doc.setFont('helvetica', 'normal');
+        return y + headerH;
+      };
+
+      const drawRow = (it, y, shaded) => {
+        if (shaded) {
+          doc.setFillColor(249, 250, 251);
+          doc.rect(margin, y, contentWidth, rowH, 'F');
+        }
+        doc.setDrawColor(229, 231, 235);
+        doc.line(margin, y + rowH, margin + contentWidth, y + rowH);
+
+        const ordered = Number(it?.orderedQty) || 0;
+        const received = Number(it?.receivedQty) || 0;
+        const confirmed = Number(it?.confirmedQty) || 0;
+        const unit = Number(it?.unitCost) || 0;
+        const lineTotal = confirmed * unit;
+
+        const values = {
+          item: it?.itemName || '-',
+          ordered: String(ordered),
+          received: String(received),
+          confirmed: String(confirmed),
+          unit: currency(unit),
+          line: currency(lineTotal),
+        };
+
+        doc.setFontSize(9);
+        doc.setTextColor(17, 24, 39);
+
+        let x = margin;
+        tableCols.forEach((c) => {
+          const padL = 8;
+          const padR = 8;
+          const maxW = c.w - padL - padR;
+          const text = values[c.key];
+
+          if (c.key === 'item') {
+            const clipped = doc.splitTextToSize(String(text), maxW)[0] || '';
+            doc.text(clipped, x + padL, y + 15);
+          } else if (c.align === 'right') {
+            doc.text(String(text), x + c.w - padR, y + 15, { align: 'right' });
+          } else {
+            const clipped = doc.splitTextToSize(String(text), maxW)[0] || '';
+            doc.text(clipped, x + padL, y + 15);
+          }
+          x += c.w;
+        });
+      };
+
+      const drawNotesAndTotal = (y) => {
+        const maxY = pageHeight - margin - footerH;
+        let cursorY = y;
+
+        const notesText = String(g?.notes || '').trim();
+        if (notesText) {
+          const needed = 48;
+          if (cursorY + needed > maxY) {
+            drawFooter();
+            doc.addPage();
+            cursorY = headerTop + 48;
+          }
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(10);
+          doc.setTextColor(17, 24, 39);
+          doc.text('Notes', margin, cursorY + 12);
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(9);
+          doc.setTextColor(55, 65, 81);
+          const split = doc.splitTextToSize(notesText, contentWidth);
+          doc.text(split, margin, cursorY + 28);
+          cursorY += 28 + split.length * 12;
+          doc.setTextColor(17, 24, 39);
+        }
+
+        if (cursorY + 42 > maxY) {
+          drawFooter();
+          doc.addPage();
+          cursorY = headerTop + 48;
+        }
+
+        doc.setFillColor(243, 244, 246);
+        doc.rect(margin, cursorY + 8, contentWidth, 26, 'F');
+        doc.setDrawColor(229, 231, 235);
+        doc.rect(margin, cursorY + 8, contentWidth, 26, 'S');
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.setTextColor(17, 24, 39);
+        doc.text('Total Amount', margin + 8, cursorY + 26);
+        doc.text(currency(totalAmount), margin + contentWidth - 8, cursorY + 26, { align: 'right' });
+
+        return cursorY + 44;
+      };
+
+      let pageNum = 1;
+      drawHeader(pageNum);
+      let y = headerTop + 48;
+      y = drawMeta(y);
+
+      y = drawTableHeader(y);
+      const startY = y;
+      const maxY = pageHeight - margin - footerH;
+
+      if (items.length === 0) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(10);
+        doc.setTextColor(107, 114, 128);
+        doc.text('No items in this GRN.', margin, y + 18);
+        y += 30;
+        doc.setTextColor(17, 24, 39);
+      } else {
+        items.forEach((it, idx) => {
+          if (y + rowH > maxY) {
+            drawFooter();
+            doc.addPage();
+            pageNum += 1;
+            drawHeader(pageNum);
+            y = headerTop + 48;
+            y = drawMeta(y);
+            y = drawTableHeader(y);
+          }
+          drawRow(it, y, idx % 2 === 0);
+          y += rowH;
+        });
+      }
+
+      doc.setDrawColor(229, 231, 235);
+      doc.rect(margin, startY - headerH, contentWidth, (y - (startY - headerH)), 'S');
+
+      y = drawNotesAndTotal(y);
+      drawFooter();
+
+      doc.save(`${g?.grnNumber || 'grn'}_${dateStamp}.pdf`);
     } catch (err) {
       console.error(err);
       alert('Failed to generate PDF');
@@ -220,7 +392,7 @@ export default function Grn() {
           <form onSubmit={handleSubmit} className="space-y-3">
             <div>
               <label className="block text-sm text-gray-700 mb-1">Supplier</label>
-              <input readOnly value={availablePOs.find(p => p.id === form.poId)?.supplierName || ''} className="w-full px-3 py-2 border rounded bg-gray-50" />
+              <input readOnly value={availablePOs.find(p => String(p.id) === String(form.poId))?.supplierName || ''} className="w-full px-3 py-2 border rounded bg-gray-50" />
             </div>
 
             <div>
@@ -238,7 +410,7 @@ export default function Grn() {
                   return;
                 }
                 // find PO by id
-                const po = availablePOs.find(p => p.id === val);
+                const po = availablePOs.find(p => String(p.id) === String(val));
                 if (po) {
                   // populate supplier and items from PO with ordered qty, received qty (default 0), and confirmed qty (default 0)
                   setForm(prev => ({
